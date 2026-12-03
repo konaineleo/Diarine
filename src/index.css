@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@theme {
+  --color-cream: #F5EEE5;
+  --color-cream-soft: #FAF6F0;
+  --color-beige: #E8DCD2;
+  --color-lavender: #C8B6D9;
+  --color-rose: #D9AFA8;
+  --color-brown: #604B49;
+  --color-brown-muted: #846E6B;
+  --color-ink: #463533;
+
+  --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-hand: "Caveat", cursive;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #F5EEE5;
+    color: #604B49;
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-serif-display {
+    font-family: var(--font-serif);
+  }
+
+  .font-handwritten {
+    font-family: var(--font-hand);
+  }
+}
+
+/* Subtle paper texture & journal page lines */
+.paper-card {
+  background-color: #FAF6F0;
+  border: 1px solid rgba(96, 75, 73, 0.12);
+  box-shadow:
+    0 1px 2px rgba(96, 75, 73, 0.04),
+    0 10px 28px -12px rgba(96, 75, 73, 0.12);
+}
+
+.journal-ruled {
+  background-image: linear-gradient(
+    to bottom,
+    transparent 31px,
+    rgba(96, 75, 73, 0.08) 32px
+  );
+  background-size: 100% 32px;
+  line-height: 32px;
+}
+
+.paper-grain {
+  background-image: radial-gradient(rgba(96, 75, 73, 0.035) 1px, transparent 0);
+  background-size: 20px 20px;
+}
+
+@keyframes gentle-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.35;
+  }
+}
+
+@keyframes float-slow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.animate-gentle-pulse {
+  animation: gentle-pulse 2.2s ease-in-out infinite;
+}
+
+.animate-float-slow {
+  animation: float-slow 5s ease-in-out infinite;
+}
+
+/* Custom warm scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F5EEE5;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D5C6BA;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #B9A59B;
+}
