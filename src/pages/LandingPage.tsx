@@ -70,6 +70,7 @@ export function LandingPage() {
   const previewRecorder = useVoiceRecorder({
     language: previewLang,
     onFinalTranscript: handlePreviewTranscript,
+    e2eeEnabled: false,
   });
 
   useEffect(() => {
@@ -99,9 +100,9 @@ export function LandingPage() {
 
       {/* Top Landing Header */}
       <header className="sticky top-0 z-30 border-b border-[#604B49]/10 bg-[#F5EEE5]/90 backdrop-blur-md">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <BrandLogo to="/" size="md" />
-          <nav className="hidden md:flex items-center gap-6 text-sm text-[#846E6B]">
+          <nav className="hidden md:flex items-center gap-4 lg:gap-6 text-sm text-[#846E6B] whitespace-nowrap">
             <a href="#features" className="hover:text-[#604B49] transition-colors">
               Features
             </a>
@@ -127,13 +128,13 @@ export function LandingPage() {
               <>
                 <Link
                   to="/auth"
-                  className="whitespace-nowrap rounded-full px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-[#604B49] hover:bg-[#E8DCD2]/70 transition-colors"
+                  className="whitespace-nowrap rounded-full px-2.5 sm:px-4 py-2 text-xs sm:text-sm font-medium text-[#604B49] hover:bg-[#E8DCD2]/70 transition-colors"
                 >
                   Sign in
                 </Link>
                 <Link
                   to="/auth?mode=signup"
-                  className="whitespace-nowrap rounded-full bg-[#604B49] px-3.5 sm:px-5 py-2 text-xs sm:text-sm font-medium text-[#FAF6F0] hover:bg-[#4D3B39] transition-colors"
+                  className="whitespace-nowrap rounded-full bg-[#604B49] px-3 sm:px-5 py-2 text-xs sm:text-sm font-medium text-[#FAF6F0] hover:bg-[#4D3B39] transition-colors"
                 >
                   Start Your Diary
                 </Link>
@@ -544,13 +545,13 @@ export function LandingPage() {
             {communityPreview.map((item) => (
               <div
                 key={item.id}
-                className="paper-card rounded-3xl p-6 flex flex-col justify-between"
+                className="paper-card rounded-3xl p-6 flex flex-col justify-between min-w-0"
               >
-                <div>
+                <div className="min-w-0">
                   <span className="inline-block rounded-full bg-[#E8DCD2]/80 px-3 py-0.5 text-[11px] font-medium text-[#604B49]">
                     {item.category}
                   </span>
-                  <p className="mt-4 font-serif-display text-xl leading-relaxed text-[#463533]">
+                  <p className="mt-4 font-serif-display text-xl leading-relaxed text-[#463533] [overflow-wrap:anywhere]">
                     “{item.content}”
                   </p>
                 </div>

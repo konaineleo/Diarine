@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Mic,
@@ -7,14 +7,18 @@ import {
   Sparkles,
   Clock,
   Heart,
+  Pin,
   Smile,
   ArrowRight,
   Lock,
+  AlertCircle,
 } from 'lucide-react';
 import { AppShell } from '../components/ui/AppShell';
 import { EmptyState } from '../components/ui/EmptyState';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
+import { useDiaryLock } from '../contexts/useDiaryLock';
 import { fetchDiaryEntries, fetchPublicThoughts } from '../lib/diaryService';
 import {
   formatJournalDate,
@@ -26,33 +30,45 @@ import {
 import type { DiaryEntry, PublicThoughtFeedItem } from '../types/database';
 
 export function DashboardPage() {
-  const { user, profile, configured } = useAuth();
+  const { user, profile, configured, isDevPreview } = useAuth();
+  const { status: lockStatus, sessionKeys } = useDiaryLock();
+  const { toast } = useToast();
+  const canLoad = configured || isDevPreview;
+  const e2eeEnabled = !isDevPreview && lockStatus !== 'unconfigured';
+  const e2ee = useMemo(
+    () => (isDevPreview ? undefined : { e2eeEnabled, sessionKeys }),
+    [e2eeEnabled, isDevPreview, sessionKeys],
+  );
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
   const [thoughts, setThoughts] = useState<PublicThoughtFeedItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(canLoad);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const loadDashboard = useCallback(async () => {
+    if (!user || !canLoad) return;
+    if (e2eeEnabled && !sessionKeys) return;
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const [diaryRows, thoughtRows] = await Promise.all([
+        fetchDiaryEntries(user.id, e2ee),
+        fetchPublicThoughts({ limit: 3 }).catch(() => []),
+      ]);
+      setEntries(diaryRows);
+      setThoughts(thoughtRows);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to load your dashboard.';
+      setErrorMsg(msg);
+      toast(msg, 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [user, canLoad, e2eeEnabled, sessionKeys, e2ee, toast]);
 
   useEffect(() => {
-    if (!user || !configured) {
-      return;
-    }
-    let active = true;
-    Promise.all([
-      fetchDiaryEntries(user.id).catch(() => []),
-      fetchPublicThoughts({ limit: 3 }).catch(() => []),
-    ])
-      .then(([diaryRows, thoughtRows]) => {
-        if (!active) return;
-        setEntries(diaryRows);
-        setThoughts(thoughtRows);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [user, configured]);
+    void loadDashboard();
+  }, [loadDashboard]);
 
   const todayKey = toLocalDateKey(new Date());
   const todaysEntries = useMemo(
@@ -82,6 +98,24 @@ export function DashboardPage() {
         <LoadingSpinner label="Preparing your desk…" />
       ) : (
         <div className="space-y-8">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-3xl bg-[#D9AFA8]/30 border border-[#9A544E]/25 px-5 py-4 text-xs text-[#9A544E] flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadDashboard()}
+                className="rounded-full bg-[#FAF6F0] px-3 py-1 font-medium text-[#604B49] hover:bg-[#E8DCD2]"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {/* Welcome Header + Prominent Mic CTA */}
           <section className="paper-card rounded-[2rem] p-6 sm:p-9 relative overflow-hidden">
             <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-[#C8B6D9]/25 blur-2xl pointer-events-none" />
@@ -179,7 +213,7 @@ export function DashboardPage() {
             </section>
 
             {/* Memory of the Day */}
-            <section className="paper-card rounded-3xl p-6 flex flex-col justify-between">
+            <section className="paper-card rounded-3xl p-6 flex flex-col justify-between min-w-0">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-[#846E6B]">
@@ -201,10 +235,10 @@ export function DashboardPage() {
                     <p className="text-xs text-[#846E6B]">
                       {formatShortDate(memoryOfDay.entry_date)}
                     </p>
-                    <h2 className="font-serif-display text-2xl font-semibold text-[#463533] mt-0.5 group-hover:underline">
+                    <h2 className="font-serif-display text-2xl font-semibold text-[#463533] mt-0.5 group-hover:underline [overflow-wrap:anywhere]">
                       {memoryOfDay.title || 'Untitled memory'}
                     </h2>
-                    <p className="mt-2 text-sm text-[#604B49]/85 line-clamp-3 leading-relaxed">
+                    <p className="mt-2 text-sm text-[#604B49]/85 line-clamp-3 leading-relaxed [overflow-wrap:anywhere]">
                       {memoryOfDay.content}
                     </p>
                   </Link>
@@ -239,7 +273,7 @@ export function DashboardPage() {
           {/* Recent Diary Entries + Little Thoughts Preview */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
             {/* Recent Diary Entries */}
-            <section className="lg:col-span-7 space-y-4">
+            <section className="lg:col-span-7 min-w-0 space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="font-serif-display text-2xl sm:text-3xl font-semibold text-[#463533] flex items-center gap-2">
                   <BookOpen className="w-5 h-5 text-[#846E6B]" />
@@ -283,6 +317,11 @@ export function DashboardPage() {
                           {formatJournalTime(entry.entry_date)}
                         </span>
                         <div className="flex items-center gap-2">
+                          {entry.is_pinned && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#E8DCD2] px-2 py-0.5 text-[10px] font-medium text-[#604B49]">
+                              <Pin className="w-2.5 h-2.5" /> Pinned
+                            </span>
+                          )}
                           {entry.mood && (
                             <span
                               style={{ backgroundColor: entry.mood.color_hex }}
@@ -296,10 +335,10 @@ export function DashboardPage() {
                           )}
                         </div>
                       </div>
-                      <h3 className="font-serif-display text-xl font-semibold text-[#463533] mt-1.5">
+                      <h3 className="font-serif-display text-xl font-semibold text-[#463533] mt-1.5 [overflow-wrap:anywhere]">
                         {entry.title || 'Untitled reflection'}
                       </h3>
-                      <p className="mt-1.5 text-sm text-[#604B49]/85 line-clamp-2 leading-relaxed">
+                      <p className="mt-1.5 text-sm text-[#604B49]/85 line-clamp-2 leading-relaxed [overflow-wrap:anywhere]">
                         {entry.content}
                       </p>
                     </Link>
@@ -309,7 +348,7 @@ export function DashboardPage() {
             </section>
 
             {/* Little Thoughts Community Preview */}
-            <section className="lg:col-span-5 space-y-4">
+            <section className="lg:col-span-5 min-w-0 space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="font-serif-display text-2xl sm:text-3xl font-semibold text-[#463533] flex items-center gap-2">
                   <Sparkles className="w-5 h-5 text-[#7D6A9C]" />
@@ -353,7 +392,7 @@ export function DashboardPage() {
                         </span>
                         <span>{formatRelativeTime(t.created_at)}</span>
                       </div>
-                      <p className="mt-2.5 font-serif-display text-lg text-[#463533] line-clamp-3">
+                      <p className="mt-2.5 font-serif-display text-lg text-[#463533] line-clamp-3 [overflow-wrap:anywhere]">
                         “{t.content}”
                       </p>
                       <p className="mt-2 text-[11px] text-[#846E6B]">

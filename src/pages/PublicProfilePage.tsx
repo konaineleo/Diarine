@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Lock, Sparkles } from 'lucide-react';
+import { ArrowLeft, Lock, Sparkles, AlertCircle } from 'lucide-react';
 import { AppShell } from '../components/ui/AppShell';
 import { EmptyState } from '../components/ui/EmptyState';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
@@ -17,6 +17,7 @@ export function PublicProfilePage() {
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [thoughts, setThoughts] = useState<PublicThoughtFeedItem[]>([]);
   const [loading, setLoading] = useState(configured);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     if (!username || !configured) return;
@@ -26,6 +27,13 @@ export function PublicProfilePage() {
         if (!active) return;
         setProfile(res.profile);
         setThoughts(res.thoughts);
+      })
+      .catch((err) => {
+        if (active) {
+          setErrorMsg(
+            err instanceof Error ? err.message : 'Unable to load public profile.',
+          );
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -48,6 +56,20 @@ export function PublicProfilePage() {
 
         {loading ? (
           <LoadingSpinner label="Visiting profile…" />
+        ) : errorMsg ? (
+          <EmptyState
+            icon={<AlertCircle className="w-6 h-6 text-[#9A544E]" />}
+            title="Could not load profile"
+            description={errorMsg}
+            action={
+              <Link
+                to="/thoughts"
+                className="rounded-full bg-[#604B49] px-5 py-2.5 text-xs font-medium text-[#FAF6F0]"
+              >
+                Explore Little Thoughts
+              </Link>
+            }
+          />
         ) : !profile ? (
           <EmptyState
             icon={<Lock className="w-6 h-6" />}
@@ -86,7 +108,7 @@ export function PublicProfilePage() {
                   {getLanguageOption(profile.preferred_language).label}
                 </p>
                 {profile.bio && (
-                  <p className="text-sm text-[#604B49]/90 pt-1 leading-relaxed">
+                  <p className="text-sm text-[#604B49]/90 pt-1 leading-relaxed [overflow-wrap:anywhere]">
                     {profile.bio}
                   </p>
                 )}
@@ -113,7 +135,7 @@ export function PublicProfilePage() {
                         </span>
                         <span>{formatRelativeTime(t.created_at)}</span>
                       </div>
-                      <p className="font-serif-display text-xl text-[#463533] leading-relaxed whitespace-pre-line">
+                      <p className="font-serif-display text-xl text-[#463533] leading-relaxed whitespace-pre-line [overflow-wrap:anywhere]">
                         {t.content}
                       </p>
                     </article>

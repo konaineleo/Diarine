@@ -373,9 +373,9 @@ export function ThoughtCardStudio({
       role="dialog"
       aria-modal="true"
       aria-labelledby="thought-card-studio-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#463533]/45 p-4 backdrop-blur-[2px] overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-[#463533]/45 p-3 sm:p-4 backdrop-blur-[2px] overflow-y-auto"
     >
-      <div className="paper-card w-full max-w-4xl rounded-[2rem] p-6 sm:p-8 my-6">
+      <div className="paper-card w-full max-w-4xl rounded-[2rem] p-5 sm:p-8 my-auto max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <div className="flex items-start justify-between gap-4 border-b border-[#604B49]/10 pb-4">
           <div>
             <h2
@@ -393,7 +393,7 @@ export function ThoughtCardStudio({
             type="button"
             onClick={onClose}
             aria-label="Close Thought Card Studio"
-            className="rounded-full p-1.5 text-[#846E6B] hover:bg-[#E8DCD2]/70"
+            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-full p-2 text-[#846E6B] hover:bg-[#E8DCD2]/70 transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -401,10 +401,10 @@ export function ThoughtCardStudio({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 mt-6 items-start">
           {/* Live Card Preview */}
-          <div className="lg:col-span-6 flex justify-center">
+          <div className="lg:col-span-6 flex justify-center min-w-0">
             <div
               style={{ backgroundColor: tpl.bg }}
-              className="w-full max-w-sm aspect-[4/5] rounded-3xl p-5 flex shadow-md transition-colors duration-300"
+              className="w-full max-w-sm min-h-[300px] sm:min-h-0 sm:aspect-[4/5] rounded-3xl p-4 sm:p-5 flex shadow-md overflow-hidden transition-colors duration-300"
             >
               <div
                 style={{
@@ -436,7 +436,7 @@ export function ThoughtCardStudio({
                   />
                 </div>
 
-                <p className={`${fontPreviewClass} leading-relaxed whitespace-pre-line my-auto py-3`}>
+                <p className={`${fontPreviewClass} leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] my-auto py-3`}>
                   {text.trim() || 'A quiet thought.'}
                 </p>
 
@@ -519,7 +519,7 @@ export function ThoughtCardStudio({
               <p className="text-xs font-medium uppercase tracking-wider text-[#846E6B] mb-2">
                 Typography
               </p>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {(
                   [
                     { id: 'serif', label: 'Journal Serif' },

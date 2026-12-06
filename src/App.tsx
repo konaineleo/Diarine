@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ProtectedRoute } from './components/ui/ProtectedRoute';
 import { AuthProvider } from './contexts/AuthContext';
+import { DiaryLockProvider } from './contexts/DiaryLockContext';
 import { ToastProvider } from './contexts/ToastContext';
 import { AuthPage } from './pages/AuthPage';
 import { CommunityPage } from './pages/CommunityPage';
@@ -19,7 +20,8 @@ export function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <ToastProvider>
+        <DiaryLockProvider>
+          <ToastProvider>
           <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/auth" element={<AuthPage />} />
@@ -90,7 +92,8 @@ export function App() {
             <Route path="/u/:username" element={<PublicProfilePage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-        </ToastProvider>
+          </ToastProvider>
+        </DiaryLockProvider>
       </AuthProvider>
     </BrowserRouter>
   );

@@ -8,11 +8,14 @@ import {
   BookOpen,
   Lock,
   Mic,
+  AlertCircle,
 } from 'lucide-react';
 import { AppShell } from '../components/ui/AppShell';
 import { EmptyState } from '../components/ui/EmptyState';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
+import { useDiaryLock } from '../contexts/useDiaryLock';
 import { fetchDiaryEntries } from '../lib/diaryService';
 import { formatJournalDate, formatShortDate, toLocalDateKey } from '../lib/formatters';
 import type { DiaryEntry } from '../types/database';
@@ -27,7 +30,7 @@ function MemoryCard({
   return (
     <Link
       to={`/diary/${entry.id}`}
-      className="block paper-card rounded-3xl p-6 hover:-translate-y-0.5 transition-transform"
+      className="block min-w-0 paper-card rounded-3xl p-6 hover:-translate-y-0.5 transition-transform"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#846E6B]">
         <span className="font-handwritten text-lg text-[#604B49]">
@@ -53,10 +56,10 @@ function MemoryCard({
         </div>
       </div>
 
-      <h3 className="font-serif-display text-2xl font-semibold text-[#463533] mt-2">
+      <h3 className="font-serif-display text-2xl font-semibold text-[#463533] mt-2 [overflow-wrap:anywhere]">
         {entry.title || 'Untitled memory'}
       </h3>
-      <p className="mt-2 text-sm text-[#604B49]/90 leading-relaxed line-clamp-3 whitespace-pre-line">
+      <p className="mt-2 text-sm text-[#604B49]/90 leading-relaxed line-clamp-3 whitespace-pre-line [overflow-wrap:anywhere]">
         {entry.content}
       </p>
     </Link>
@@ -64,17 +67,34 @@ function MemoryCard({
 }
 
 export function MemoryLanePage() {
-  const { user, configured } = useAuth();
+  const { user, configured, isDevPreview } = useAuth();
+  const { status: lockStatus, sessionKeys } = useDiaryLock();
+  const { toast } = useToast();
+  const canLoad = configured || isDevPreview;
+  const e2eeEnabled = !isDevPreview && lockStatus !== 'unconfigured';
+  const e2ee = useMemo(
+    () => (isDevPreview ? undefined : { e2eeEnabled, sessionKeys }),
+    [e2eeEnabled, isDevPreview, sessionKeys],
+  );
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
-  const [loading, setLoading] = useState(configured);
+  const [loading, setLoading] = useState(canLoad);
+  const [errorMsg, setErrorMsg] = useState('');
   const [randomSeed, setRandomSeed] = useState(0);
 
   useEffect(() => {
-    if (!user || !configured) return;
+    if (!user || !canLoad) return;
+    if (e2eeEnabled && !sessionKeys) return;
     let active = true;
-    fetchDiaryEntries(user.id)
+    fetchDiaryEntries(user.id, e2ee)
       .then((rows) => {
         if (active) setEntries(rows);
+      })
+      .catch((err) => {
+        if (!active) return;
+        const msg =
+          err instanceof Error ? err.message : 'Unable to load your memories.';
+        setErrorMsg(msg);
+        toast(msg, 'error');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -82,7 +102,7 @@ export function MemoryLanePage() {
     return () => {
       active = false;
     };
-  }, [user, configured]);
+  }, [user, canLoad, e2eeEnabled, sessionKeys, e2ee, toast]);
 
   const categorized = useMemo(() => {
     const now = new Date();
@@ -166,6 +186,12 @@ export function MemoryLanePage() {
 
         {loading ? (
           <LoadingSpinner label="Dusting off your old pages…" />
+        ) : errorMsg ? (
+          <EmptyState
+            icon={<AlertCircle className="w-6 h-6 text-[#9A544E]" />}
+            title="Could not load Memory Lane"
+            description={errorMsg}
+          />
         ) : entries.length === 0 ? (
           <EmptyState
             icon={<Clock className="w-6 h-6" />}
@@ -198,7 +224,7 @@ export function MemoryLanePage() {
 
             {/* On This Day / One Month Ago / One Year Ago */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              <section className="space-y-3">
+              <section className="min-w-0 space-y-3">
                 <h2 className="font-serif-display text-2xl font-semibold text-[#463533] flex items-center gap-2">
                   <Calendar className="w-5 h-5 text-[#B5844C]" />
                   <span>On This Day</span>
@@ -214,7 +240,7 @@ export function MemoryLanePage() {
                 )}
               </section>
 
-              <section className="space-y-3">
+              <section className="min-w-0 space-y-3">
                 <h2 className="font-serif-display text-2xl font-semibold text-[#463533] flex items-center gap-2">
                   <Clock className="w-5 h-5 text-[#5D8570]" />
                   <span>One Month Ago</span>
@@ -230,7 +256,7 @@ export function MemoryLanePage() {
                 )}
               </section>
 
-              <section className="space-y-3">
+              <section className="min-w-0 space-y-3">
                 <h2 className="font-serif-display text-2xl font-semibold text-[#463533] flex items-center gap-2">
                   <BookOpen className="w-5 h-5 text-[#9A544E]" />
                   <span>One Year Ago</span>

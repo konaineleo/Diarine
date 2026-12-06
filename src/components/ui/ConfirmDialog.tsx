@@ -40,9 +40,9 @@ export function ConfirmDialog({
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#463533]/40 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-[#463533]/40 p-3 sm:p-4 backdrop-blur-[2px] overflow-y-auto"
     >
-      <div className="paper-card w-full max-w-md rounded-3xl p-6 md:p-7">
+      <div className="paper-card w-full max-w-md rounded-3xl p-5 sm:p-6 md:p-7 my-auto max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <div className="flex items-start justify-between gap-4">
           <h3
             id="confirm-dialog-title"
@@ -55,7 +55,7 @@ export function ConfirmDialog({
             onClick={onCancel}
             disabled={loading}
             aria-label="Close dialog"
-            className="rounded-full p-1.5 text-[#846E6B] hover:bg-[#E8DCD2]/60 hover:text-[#604B49] transition-colors"
+            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-full p-2 text-[#846E6B] hover:bg-[#E8DCD2]/60 hover:text-[#604B49] transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

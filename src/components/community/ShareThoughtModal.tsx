@@ -4,6 +4,7 @@ import { THOUGHT_CATEGORIES } from '../../constants/moods';
 import { SUPPORTED_LANGUAGES } from '../../constants/languages';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
+import { useDiaryLock } from '../../contexts/useDiaryLock';
 import { publishThought, saveDiaryEntry } from '../../lib/diaryService';
 import type { ThoughtCategory } from '../../types/database';
 
@@ -28,8 +29,12 @@ export function ShareThoughtModal({
   onClose,
   onPublished,
 }: ShareThoughtModalProps) {
-  const { user, profile } = useAuth();
+  const { user, profile, isDevPreview } = useAuth();
+  const { status: lockStatus, sessionKeys } = useDiaryLock();
   const { toast } = useToast();
+  const e2ee = isDevPreview
+    ? undefined
+    : { e2eeEnabled: lockStatus !== 'unconfigured', sessionKeys };
 
   const [content, setContent] = useState(initialContent);
   const [category, setCategory] = useState<ThoughtCategory>('Life');
@@ -75,6 +80,7 @@ export function ShareThoughtModal({
             content: content.trim(),
             spokenLanguage: language,
             inputMode: 'text',
+            e2ee,
           });
           toast('Kept privately in your diary.', 'success');
         } else {
@@ -111,9 +117,9 @@ export function ShareThoughtModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="share-thought-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#463533]/40 p-4 backdrop-blur-[2px] overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-[#463533]/40 p-3 sm:p-4 backdrop-blur-[2px] overflow-y-auto"
     >
-      <div className="paper-card w-full max-w-lg rounded-[2rem] p-6 sm:p-7 my-8">
+      <div className="paper-card w-full max-w-lg rounded-[2rem] p-5 sm:p-7 my-auto max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <div className="flex items-start justify-between gap-4 border-b border-[#604B49]/10 pb-4">
           <div>
             <h2
@@ -124,15 +130,15 @@ export function ShareThoughtModal({
             </h2>
             <p className="text-xs text-[#846E6B] mt-1">
               {sourceEntryId
-                ? 'Only the excerpt below will be shared—your full private diary entry always stays private.'
-                : 'Choose whether to keep this private or share it with the Little Thoughts community.'}
+                ? 'Publishing creates an intentional unencrypted community copy of ONLY the excerpt below. Your encrypted diary entry, media, and keys stay strictly private.'
+                : 'Choose whether to keep this private in your diary or share a copy with the Little Thoughts community.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close share dialog"
-            className="rounded-full p-1.5 text-[#846E6B] hover:bg-[#E8DCD2]/60 hover:text-[#604B49]"
+            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-full p-2 text-[#846E6B] hover:bg-[#E8DCD2]/60 hover:text-[#604B49] transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

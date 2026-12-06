@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Camera,
@@ -11,11 +11,13 @@ import {
   ExternalLink,
   Sparkles,
 } from 'lucide-react';
+import { DiarySecurityCard } from '../components/crypto/DiarySecurityCard';
 import { AppShell } from '../components/ui/AppShell';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { SUPPORTED_LANGUAGES } from '../constants/languages';
 import { useAuth } from '../contexts/AuthContext';
+import { DiaryLockContext } from '../contexts/useDiaryLock';
 import { useToast } from '../contexts/ToastContext';
 import {
   deletePublicThought,
@@ -23,6 +25,7 @@ import {
   updateUserProfile,
   uploadAvatar,
 } from '../lib/diaryService';
+import { signOutWithImmediateLock } from '../lib/lockUiCleanup';
 import { formatRelativeTime } from '../lib/formatters';
 import type { ThoughtCategory, ThoughtVisibility } from '../types/database';
 
@@ -40,12 +43,15 @@ export function ProfilePage() {
     user,
     profile,
     configured,
+    isDevPreview,
     refreshProfile,
     signOut,
     sendPasswordReset,
   } = useAuth();
   const { toast } = useToast();
+  const lockCtx = useContext(DiaryLockContext);
   const navigate = useNavigate();
+  const canLoad = configured || isDevPreview;
 
   const [username, setUsername] = useState(profile?.username || '');
   const [displayName, setDisplayName] = useState(profile?.display_name || '');
@@ -58,7 +64,7 @@ export function ProfilePage() {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
   const [ownThoughts, setOwnThoughts] = useState<OwnThoughtRow[]>([]);
-  const [loadingThoughts, setLoadingThoughts] = useState(configured);
+  const [loadingThoughts, setLoadingThoughts] = useState(canLoad);
   const [deleteThoughtId, setDeleteThoughtId] = useState<string | null>(null);
   const [deletingThought, setDeletingThought] = useState(false);
 
@@ -73,11 +79,19 @@ export function ProfilePage() {
   }, [profile]);
 
   useEffect(() => {
-    if (!user || !configured) return;
+    if (!user || !canLoad) return;
     let active = true;
     fetchOwnPublicThoughts(user.id)
       .then((rows) => {
         if (active) setOwnThoughts(rows);
+      })
+      .catch((err) => {
+        if (active) {
+          toast(
+            err instanceof Error ? err.message : 'Unable to load shared thoughts.',
+            'error',
+          );
+        }
       })
       .finally(() => {
         if (active) setLoadingThoughts(false);
@@ -85,7 +99,7 @@ export function ProfilePage() {
     return () => {
       active = false;
     };
-  }, [user, configured]);
+  }, [user, canLoad, toast]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -140,6 +154,10 @@ export function ProfilePage() {
   };
 
   const handleResetPassword = async () => {
+    if (isDevPreview) {
+      toast('Password reset is unavailable in Development Preview Mode.', 'info');
+      return;
+    }
     if (!user?.email) return;
     const res = await sendPasswordReset(user.email);
     if (res.error) {
@@ -150,9 +168,13 @@ export function ProfilePage() {
   };
 
   const handleSignOut = async () => {
-    await signOut();
-    toast('Signed out safely.', 'info');
-    navigate('/', { replace: true });
+    const result = await signOutWithImmediateLock(() => lockCtx?.lockDiary(), signOut);
+    if (result.signedOut) {
+      toast('Signed out safely.', 'info');
+      navigate('/', { replace: true });
+    } else {
+      toast('Diary locked locally, but sign-out did not complete cleanly. Please retry.', 'error');
+    }
   };
 
   const handleDeleteOwnThought = async () => {
@@ -351,6 +373,8 @@ export function ProfilePage() {
 
           {/* Account Settings & Shared Thoughts */}
           <div className="lg:col-span-5 space-y-6">
+            <DiarySecurityCard />
+
             <section className="paper-card rounded-3xl p-6 space-y-4">
               <h2 className="font-serif-display text-2xl font-semibold text-[#463533]">
                 Account Settings
@@ -424,7 +448,7 @@ export function ProfilePage() {
                           </button>
                         </div>
                       </div>
-                      <p className="text-xs text-[#463533] line-clamp-3">
+                      <p className="text-xs text-[#463533] line-clamp-3 [overflow-wrap:anywhere]">
                         {t.content}
                       </p>
                     </div>

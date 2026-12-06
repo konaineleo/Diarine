@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Heart,
+  Pin,
   Pencil,
   Trash2,
   Share2,
@@ -12,8 +13,11 @@ import {
   Loader2,
   ImagePlus,
   Sparkles,
+  AlertCircle,
 } from 'lucide-react';
 import { ShareThoughtModal } from '../components/community/ShareThoughtModal';
+import { DiaryMediaViewerModal } from '../components/diary/DiaryMediaViewerModal';
+import { EntryTranslationPanel } from '../components/diary/EntryTranslationPanel';
 import { AppShell } from '../components/ui/AppShell';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -21,28 +25,55 @@ import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { SUPPORTED_LANGUAGES, getLanguageOption } from '../constants/languages';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { useDiaryLock } from '../contexts/useDiaryLock';
+import { useDiaryEntryMedia } from '../hooks/useDiaryEntryMedia';
+import {
+  useEntryToggleController,
+  type ToggleableEntryField,
+} from '../hooks/useEntryToggleController';
 import {
   deleteDiaryEntry,
   fetchDiaryEntryById,
   fetchMoods,
-  getSignedDiaryMediaUrl,
+  isMediaAbortError,
   saveDiaryEntry,
   toggleDiaryFavorite,
+  toggleDiaryPinned,
 } from '../lib/diaryService';
 import { formatJournalDate, formatJournalTime } from '../lib/formatters';
 import type { DiaryEntry, Mood } from '../types/database';
 
 export function DiaryEntryPage() {
   const { id } = useParams<{ id: string }>();
-  const { user, configured } = useAuth();
+  const { user, configured, isDevPreview } = useAuth();
+  const { status: lockStatus, sessionKeys } = useDiaryLock();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const canLoad = configured || isDevPreview;
+  const e2eeEnabled = !isDevPreview && lockStatus !== 'unconfigured';
+  const e2ee = useMemo(
+    () => (isDevPreview ? undefined : { e2eeEnabled, sessionKeys }),
+    [e2eeEnabled, isDevPreview, sessionKeys],
+  );
 
   const [entry, setEntry] = useState<DiaryEntry | null>(null);
   const [moods, setMoods] = useState<Mood[]>([]);
-  const [loading, setLoading] = useState(configured);
-  const [signedPhotos, setSignedPhotos] = useState<Array<{ path: string; url: string }>>([]);
-  const [signedAudioUrl, setSignedAudioUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(canLoad);
+  const [loadError, setLoadError] = useState('');
+  const {
+    signedPhotos,
+    signedAudioUrl,
+    viewerPhoto,
+    hydrateMedia,
+    clearMedia,
+    openPhotoViewer,
+    closePhotoViewer,
+  } = useDiaryEntryMedia({
+    e2eeEnabled,
+    lockStatus,
+    sessionKeys,
+    e2ee,
+  });
 
   // Edit state
   const [editing, setEditing] = useState(false);
@@ -55,39 +86,27 @@ export function DiaryEntryPage() {
   const [editTagInput, setEditTagInput] = useState('');
   const [keptPhotoPaths, setKeptPhotoPaths] = useState<string[]>([]);
   const [newPhotoFiles, setNewPhotoFiles] = useState<File[]>([]);
+  const [legacyPlaintextEditAck, setLegacyPlaintextEditAck] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
+
+  const isLegacyPlaintextForE2eeUser = Boolean(
+    entry && e2eeEnabled && (entry.encryption_version ?? 0) === 0,
+  );
 
   // Dialogs
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
 
-  const hydrateMedia = async (row: DiaryEntry) => {
-    if (row.photo_paths && row.photo_paths.length > 0) {
-      const resolved = await Promise.all(
-        row.photo_paths.map(async (p) => ({
-          path: p,
-          url: (await getSignedDiaryMediaUrl(p)) || '',
-        })),
-      );
-      setSignedPhotos(resolved.filter((item) => Boolean(item.url)));
-    } else {
-      setSignedPhotos([]);
-    }
-
-    if (row.audio_path) {
-      const url = await getSignedDiaryMediaUrl(row.audio_path);
-      setSignedAudioUrl(url);
-    } else {
-      setSignedAudioUrl(null);
-    }
-  };
-
   useEffect(() => {
-    if (!id || !user || !configured) return;
+    if (!id || !user || !canLoad) return;
+    if (e2eeEnabled && !sessionKeys) {
+      clearMedia();
+      return;
+    }
     let active = true;
     Promise.all([
-      fetchDiaryEntryById(id, user.id),
+      fetchDiaryEntryById(id, user.id, e2ee),
       fetchMoods().catch(() => []),
     ])
       .then(async ([row, moodRows]) => {
@@ -95,14 +114,17 @@ export function DiaryEntryPage() {
         setMoods(moodRows);
         setEntry(row);
         if (row) {
-          await hydrateMedia(row);
+          await hydrateMedia(row, user.id);
+        } else {
+          clearMedia();
         }
       })
       .catch((err) => {
-        toast(
-          err instanceof Error ? err.message : 'Unable to open diary page.',
-          'error',
-        );
+        if (!active || isMediaAbortError(err)) return;
+        const msg =
+          err instanceof Error ? err.message : 'Unable to open diary page.';
+        setLoadError(msg);
+        toast(msg, 'error');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -110,8 +132,9 @@ export function DiaryEntryPage() {
 
     return () => {
       active = false;
+      clearMedia();
     };
-  }, [id, user, configured, toast]);
+  }, [id, user, canLoad, e2eeEnabled, sessionKeys, e2ee, hydrateMedia, clearMedia, toast]);
 
   const startEditing = () => {
     if (!entry) return;
@@ -125,7 +148,14 @@ export function DiaryEntryPage() {
     setEditTags((entry.tags ?? []).map((t) => t.name));
     setKeptPhotoPaths(entry.photo_paths ?? []);
     setNewPhotoFiles([]);
+    setLegacyPlaintextEditAck(false);
     setEditing(true);
+  };
+
+  const cancelEditing = () => {
+    setEditing(false);
+    setLegacyPlaintextEditAck(false);
+    setNewPhotoFiles([]);
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -133,6 +163,13 @@ export function DiaryEntryPage() {
     if (!user || !entry) return;
     if (!editContent.trim()) {
       toast('Entry content cannot be empty.', 'info');
+      return;
+    }
+    if (isLegacyPlaintextForE2eeUser && !legacyPlaintextEditAck) {
+      toast(
+        'Confirm saving in legacy plaintext (v0), or encrypt legacy entries in Profile → Private Diary Lock first.',
+        'info',
+      );
       return;
     }
 
@@ -145,17 +182,23 @@ export function DiaryEntryPage() {
         content: editContent.trim(),
         spokenLanguage: editLanguage,
         inputMode: entry.input_mode,
-        moodId: editMoodId,
+        moodId: moods.some((m) => m.id === editMoodId) ? editMoodId : null,
         entryDate: new Date(editDate).toISOString(),
         isFavorite: entry.is_favorite,
+        isPinned: entry.is_pinned,
         tags: editTags,
         existingPhotoPaths: keptPhotoPaths,
         newPhotoFiles,
         existingAudioPath: entry.audio_path,
         audioDurationSeconds: entry.audio_duration_seconds,
+        e2ee,
+        confirmLegacyPlaintextEdit: isLegacyPlaintextForE2eeUser
+          ? legacyPlaintextEditAck
+          : undefined,
       });
       setEntry(updated);
-      await hydrateMedia(updated);
+      await hydrateMedia(updated, user.id);
+      setLegacyPlaintextEditAck(false);
       setEditing(false);
       toast('Diary page updated.', 'success');
     } catch (err) {
@@ -168,16 +211,52 @@ export function DiaryEntryPage() {
     }
   };
 
+  const { executeToggle } = useEntryToggleController();
+
+  const applyEntryToggleField = useCallback(
+    (entryId: string, field: ToggleableEntryField, value: boolean) => {
+      setEntry((prev) =>
+        prev && prev.id === entryId ? { ...prev, [field]: value } : prev,
+      );
+    },
+    [],
+  );
+
   const handleToggleFav = async () => {
     if (!user || !entry) return;
-    const next = !entry.is_favorite;
-    setEntry({ ...entry, is_favorite: next });
-    try {
-      await toggleDiaryFavorite(entry.id, user.id, next);
-      toast(next ? 'Added to favorites.' : 'Removed from favorites.', 'info');
-    } catch {
-      setEntry({ ...entry, is_favorite: !next });
+    const outcome = await executeToggle({
+      entry,
+      field: 'is_favorite',
+      applyFieldState: applyEntryToggleField,
+      persist: (entryId, nextValue) =>
+        toggleDiaryFavorite(entryId, user.id, nextValue, e2ee),
+    });
+    if (outcome.status === 'committed') {
+      toast(
+        outcome.nextValue ? 'Added to favorites.' : 'Removed from favorites.',
+        'info',
+      );
+    } else if (outcome.status === 'rolled_back') {
       toast('Could not update favorite.', 'error');
+    }
+  };
+
+  const handleTogglePinned = async () => {
+    if (!user || !entry) return;
+    const outcome = await executeToggle({
+      entry,
+      field: 'is_pinned',
+      applyFieldState: applyEntryToggleField,
+      persist: (entryId, nextValue) =>
+        toggleDiaryPinned(entryId, user.id, nextValue, e2ee),
+    });
+    if (outcome.status === 'committed') {
+      toast(
+        outcome.nextValue ? 'Pinned to top of My Diary.' : 'Unpinned entry.',
+        'info',
+      );
+    } else if (outcome.status === 'rolled_back') {
+      toast('Could not update pin state.', 'error');
     }
   };
 
@@ -185,7 +264,8 @@ export function DiaryEntryPage() {
     if (!user || !entry) return;
     setDeleting(true);
     try {
-      await deleteDiaryEntry(entry, user.id);
+      await deleteDiaryEntry(entry, user.id, e2ee);
+      clearMedia();
       toast('Diary entry deleted.', 'success');
       navigate('/diary', { replace: true });
     } catch (err) {
@@ -213,6 +293,21 @@ export function DiaryEntryPage() {
 
           {entry && !editing && (
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleTogglePinned()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#FAF6F0] border border-[#604B49]/15 px-3.5 py-1.5 text-xs font-medium text-[#604B49] hover:bg-[#E8DCD2]/60"
+              >
+                <Pin
+                  className={`w-3.5 h-3.5 ${
+                    entry.is_pinned
+                      ? 'fill-[#604B49] text-[#604B49]'
+                      : 'text-[#846E6B]'
+                  }`}
+                />
+                <span>{entry.is_pinned ? 'Pinned' : 'Pin'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => void handleToggleFav()}
@@ -260,6 +355,20 @@ export function DiaryEntryPage() {
 
         {loading ? (
           <LoadingSpinner label="Opening this page…" />
+        ) : loadError ? (
+          <EmptyState
+            icon={<AlertCircle className="w-6 h-6 text-[#9A544E]" />}
+            title="Unable to open this page"
+            description={loadError}
+            action={
+              <Link
+                to="/diary"
+                className="rounded-full bg-[#604B49] px-5 py-2.5 text-xs font-medium text-[#FAF6F0]"
+              >
+                Return to My Diary
+              </Link>
+            }
+          />
         ) : !entry ? (
           <EmptyState
             icon={<Lock className="w-6 h-6" />}
@@ -282,12 +391,54 @@ export function DiaryEntryPage() {
               </h2>
               <button
                 type="button"
-                onClick={() => setEditing(false)}
+                onClick={cancelEditing}
                 className="text-xs text-[#846E6B] hover:text-[#604B49]"
               >
                 Cancel
               </button>
             </div>
+
+            {isLegacyPlaintextForE2eeUser && (
+              <div
+                role="alert"
+                data-testid="legacy-v0-edit-warning"
+                className="rounded-2xl bg-[#D9AFA8]/25 border border-[#9A544E]/25 px-4 py-3.5 space-y-2.5 text-xs text-[#463533]"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-[#9A544E] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-semibold text-[#604B49]">
+                      Legacy unencrypted entry (v0)
+                    </p>
+                    <p className="leading-relaxed text-[#604B49]">
+                      Saving edits here keeps this entry in unencrypted legacy plaintext format.
+                      Diarine never silently migrates or converts legacy entries during editing.
+                    </p>
+                  </div>
+                </div>
+                <label className="flex items-start gap-2 cursor-pointer text-[#463533]">
+                  <input
+                    type="checkbox"
+                    checked={legacyPlaintextEditAck}
+                    onChange={(e) => setLegacyPlaintextEditAck(e.target.checked)}
+                    aria-label="Confirm saving edits in legacy plaintext format"
+                    className="mt-0.5 accent-[#604B49]"
+                  />
+                  <span>
+                    I understand this save updates the entry in legacy plaintext (v0) without
+                    encrypting or migrating it.
+                  </span>
+                </label>
+                <div>
+                  <Link
+                    to="/profile"
+                    className="inline-flex items-center gap-1.5 font-medium text-[#604B49] underline hover:text-[#463533]"
+                  >
+                    Encrypt legacy entries in Profile → Private Diary Lock
+                  </Link>
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -454,7 +605,7 @@ export function DiaryEntryPage() {
             <div className="flex justify-end gap-3 pt-3 border-t border-[#604B49]/10">
               <button
                 type="button"
-                onClick={() => setEditing(false)}
+                onClick={cancelEditing}
                 className="rounded-full px-4 py-2 text-sm text-[#604B49] hover:bg-[#E8DCD2]/70"
               >
                 Cancel
@@ -479,6 +630,11 @@ export function DiaryEntryPage() {
                   {formatJournalTime(entry.entry_date)}
                 </span>
                 <div className="flex items-center gap-2">
+                  {entry.is_pinned && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#E8DCD2] px-2.5 py-1 text-[11px] font-medium text-[#604B49]">
+                      <Pin className="w-3 h-3" /> Pinned
+                    </span>
+                  )}
                   {entry.mood && (
                     <span
                       style={{ backgroundColor: entry.mood.color_hex }}
@@ -488,14 +644,19 @@ export function DiaryEntryPage() {
                     </span>
                   )}
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#DCE8E1]/60 px-2.5 py-1 text-[11px] text-[#463533]">
-                    <Lock className="w-3 h-3 text-[#5D8570]" /> Private
+                    <Lock className="w-3 h-3 text-[#5D8570]" />
+                    {(entry.encryption_version ?? 0) >= 1
+                      ? 'End-to-End Encrypted'
+                      : e2eeEnabled
+                        ? 'Legacy Unencrypted'
+                        : 'Private'}
                   </span>
                 </div>
               </div>
 
               <h1
                 dir={langOption.direction || 'ltr'}
-                className="font-serif-display text-3xl sm:text-4xl font-semibold text-[#463533] leading-tight"
+                className="font-serif-display text-3xl sm:text-4xl font-semibold text-[#463533] leading-tight [overflow-wrap:anywhere]"
               >
                 {entry.title || 'Untitled page'}
               </h1>
@@ -504,6 +665,28 @@ export function DiaryEntryPage() {
                 Captured via {entry.input_mode === 'voice' ? 'voice' : 'writing'} in{' '}
                 {langOption.label} ({langOption.nativeName})
               </p>
+
+              {isLegacyPlaintextForE2eeUser && (
+                <div
+                  role="status"
+                  data-testid="legacy-v0-notice"
+                  className="rounded-2xl bg-[#F5EEE5] border border-[#604B49]/20 px-4 py-3 text-xs text-[#604B49] flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-[#9A544E] shrink-0 mt-0.5" />
+                    <span>
+                      Stored in <strong>legacy plaintext (v0)</strong> from before Private Diary
+                      Lock was enabled.
+                    </span>
+                  </div>
+                  <Link
+                    to="/profile"
+                    className="font-medium underline text-[#463533] hover:text-[#604B49]"
+                  >
+                    Encrypt legacy entries
+                  </Link>
+                </div>
+              )}
             </header>
 
             {signedAudioUrl && (
@@ -517,27 +700,27 @@ export function DiaryEntryPage() {
 
             <div
               dir={langOption.direction || 'ltr'}
-              className="journal-ruled text-base sm:text-[17px] text-[#463533] whitespace-pre-line min-h-[160px]"
+              className="journal-ruled text-base sm:text-[17px] text-[#463533] whitespace-pre-line [overflow-wrap:anywhere] min-h-[160px]"
             >
               {entry.content}
             </div>
 
             {signedPhotos.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                {signedPhotos.map((p) => (
-                  <a
+                {signedPhotos.map((p, index) => (
+                  <button
                     key={p.path}
-                    href={p.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="block rounded-2xl overflow-hidden border border-[#604B49]/15 bg-[#F5EEE5]"
+                    type="button"
+                    onClick={() => openPhotoViewer(p.path)}
+                    aria-label={`Open diary photo ${index + 1} in in-app viewer`}
+                    className="group block w-full text-left rounded-2xl overflow-hidden border border-[#604B49]/15 bg-[#F5EEE5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#604B49]"
                   >
                     <img
                       src={p.url}
-                      alt="Diary memory attachment"
-                      className="w-full h-56 object-cover hover:scale-[1.02] transition-transform"
+                      alt={`Diary memory attachment ${index + 1}`}
+                      className="w-full h-56 object-cover group-hover:scale-[1.02] transition-transform"
                     />
-                  </a>
+                  </button>
                 ))}
               </div>
             )}
@@ -570,6 +753,16 @@ export function DiaryEntryPage() {
             </footer>
           </article>
         )}
+
+        {!editing && entry && (
+          <EntryTranslationPanel
+            entryId={entry.id}
+            userId={user?.id}
+            sourceText={entry.content}
+            sourceLanguage={entry.spoken_language}
+            entryEncryptionVersion={entry.encryption_version ?? 0}
+          />
+        )}
       </div>
 
       <ConfirmDialog
@@ -593,6 +786,8 @@ export function DiaryEntryPage() {
           onClose={() => setShareOpen(false)}
         />
       )}
+
+      <DiaryMediaViewerModal photo={viewerPhoto} onClose={closePhotoViewer} />
     </AppShell>
   );
 }

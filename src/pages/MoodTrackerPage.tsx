@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Smile,
@@ -7,6 +7,7 @@ import {
   Mic,
   ArrowLeft,
   Calendar as CalendarIcon,
+  AlertCircle,
 } from 'lucide-react';
 import { AppShell } from '../components/ui/AppShell';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -14,17 +15,26 @@ import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { MOOD_DEFINITIONS } from '../constants/moods';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { useDiaryLock } from '../contexts/useDiaryLock';
 import { fetchDiaryEntries, fetchMoods, saveDiaryEntry } from '../lib/diaryService';
 import { formatShortDate, toLocalDateKey } from '../lib/formatters';
 import type { DiaryEntry, Mood } from '../types/database';
 
 export function MoodTrackerPage() {
-  const { user, profile, configured } = useAuth();
+  const { user, profile, configured, isDevPreview } = useAuth();
+  const { status: lockStatus, sessionKeys } = useDiaryLock();
   const { toast } = useToast();
+  const canLoad = configured || isDevPreview;
+  const e2eeEnabled = !isDevPreview && lockStatus !== 'unconfigured';
+  const e2ee = useMemo(
+    () => (isDevPreview ? undefined : { e2eeEnabled, sessionKeys }),
+    [e2eeEnabled, isDevPreview, sessionKeys],
+  );
 
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
   const [moods, setMoods] = useState<Mood[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(canLoad);
+  const [errorMsg, setErrorMsg] = useState('');
   const [range, setRange] = useState<'week' | 'month'>('month');
   const [calendarMonth, setCalendarMonth] = useState<Date>(() => {
     const d = new Date();
@@ -36,22 +46,31 @@ export function MoodTrackerPage() {
   const [checkInNote, setCheckInNote] = useState('');
   const [savingCheckIn, setSavingCheckIn] = useState(false);
 
+  const loadMoodData = useCallback(async () => {
+    if (!user || !canLoad) return;
+    if (e2eeEnabled && !sessionKeys) return;
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const [entryRows, moodRows] = await Promise.all([
+        fetchDiaryEntries(user.id, e2ee),
+        fetchMoods().catch(() => []),
+      ]);
+      setEntries(entryRows);
+      setMoods(moodRows);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to load mood history.';
+      setErrorMsg(msg);
+      toast(msg, 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [user, canLoad, e2eeEnabled, sessionKeys, e2ee, toast]);
+
   useEffect(() => {
-    if (!user || !configured) return;
-    let active = true;
-    Promise.all([fetchDiaryEntries(user.id), fetchMoods().catch(() => [])])
-      .then(([entryRows, moodRows]) => {
-        if (!active) return;
-        setEntries(entryRows);
-        setMoods(moodRows);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [user, configured]);
+    void loadMoodData();
+  }, [loadMoodData]);
 
   const handleQuickMoodSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,18 +78,23 @@ export function MoodTrackerPage() {
       toast('Select a mood that reflects your moment.', 'info');
       return;
     }
+    const moodObj = moods.find((m) => m.id === checkInMoodId);
+    if (!moodObj) {
+      toast('Mood options are not synced with Supabase yet.', 'error');
+      return;
+    }
     setSavingCheckIn(true);
     try {
-      const moodObj = moods.find((m) => m.id === checkInMoodId);
       const saved = await saveDiaryEntry({
         userId: user.id,
-        title: moodObj ? `Mood check-in: ${moodObj.label}` : 'Mood check-in',
+        title: `Mood check-in: ${moodObj.label}`,
         content:
           checkInNote.trim() ||
-          `Feeling ${moodObj?.label.toLowerCase() || 'reflective'} right now.`,
+          `Feeling ${moodObj.label.toLowerCase()} right now.`,
         spokenLanguage: profile?.preferred_language || 'en-US',
         inputMode: 'text',
-        moodId: checkInMoodId,
+        moodId: moodObj.id,
+        e2ee,
       });
       setEntries((prev) => [saved, ...prev]);
       setCheckInMoodId(null);
@@ -175,6 +199,24 @@ export function MoodTrackerPage() {
           <LoadingSpinner label="Gathering your moods…" />
         ) : (
           <>
+            {errorMsg && (
+              <div
+                role="alert"
+                className="rounded-3xl bg-[#D9AFA8]/30 border border-[#9A544E]/25 px-5 py-4 text-xs text-[#9A544E] flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadMoodData()}
+                  className="rounded-full bg-[#FAF6F0] px-3 py-1 font-medium text-[#604B49] hover:bg-[#E8DCD2]"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             {/* Quick Mood Check-in */}
             <section className="paper-card rounded-3xl p-6 space-y-4">
               <div className="flex items-center justify-between">
@@ -268,13 +310,13 @@ export function MoodTrackerPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] text-[#846E6B] mb-2">
+                <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center text-[11px] text-[#846E6B] mb-2">
                   {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
                     <span key={d}>{d}</span>
                   ))}
                 </div>
 
-                <div className="grid grid-cols-7 gap-1.5">
+                <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
                   {Array.from({ length: firstWeekday }).map((_, idx) => (
                     <div key={`pad-${idx}`} />
                   ))}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Lock,
@@ -35,6 +35,7 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
     sendPasswordReset,
     checkUsernameAvailable,
     configured,
+    enterDevPreview,
   } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -66,6 +67,7 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
   >('idle');
 
   const [submitting, setSubmitting] = useState(false);
+  const submitLockRef = useRef<boolean>(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
 
@@ -126,6 +128,10 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || submitting) {
+      return;
+    }
+
     setErrorMsg('');
     setInfoMsg('');
 
@@ -143,16 +149,21 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
     }
 
     if (mode === 'forgot') {
+      submitLockRef.current = true;
       setSubmitting(true);
-      const res = await sendPasswordReset(trimmedEmail);
-      setSubmitting(false);
-      if (res.error) {
-        setErrorMsg(res.error);
-      } else {
-        setInfoMsg(
-          'If an account exists for this email address, a password reset link has been sent to your inbox.',
-        );
-        toast('Password reset link sent.', 'success');
+      try {
+        const res = await sendPasswordReset(trimmedEmail);
+        if (res.error) {
+          setErrorMsg(res.error);
+        } else {
+          setInfoMsg(
+            'If an account exists for this email address, a password reset link has been sent to your inbox.',
+          );
+          toast('Password reset link sent.', 'success');
+        }
+      } finally {
+        submitLockRef.current = false;
+        setSubmitting(false);
       }
       return;
     }
@@ -186,54 +197,64 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
         return;
       }
 
+      submitLockRef.current = true;
       setSubmitting(true);
-      const res = await signUp({
-        displayName: displayName.trim(),
-        username: normalizedUsername,
-        email: trimmedEmail,
-        password,
-      });
-      setSubmitting(false);
+      try {
+        const res = await signUp({
+          displayName: displayName.trim(),
+          username: normalizedUsername,
+          email: trimmedEmail,
+          password,
+        });
 
-      if (res.error) {
-        setErrorMsg(res.error);
-        return;
-      }
+        if (res.error) {
+          setErrorMsg(res.error);
+          return;
+        }
 
-      if (res.needsConfirmation) {
-        setInfoMsg(
-          'Your little world is created! Please verify your email using the link we just sent, then return here to open your diary.',
-        );
-        toast('Verification email sent. Check your inbox.', 'info');
-      } else {
-        toast('Welcome to diarine. Your little world is ready.', 'success');
-        navigate('/dashboard', { replace: true });
+        if (res.needsConfirmation) {
+          setInfoMsg(
+            'Your little world is created! Please verify your email using the link we just sent, then return here to open your diary.',
+          );
+          toast('Verification email sent. Check your inbox.', 'info');
+        } else {
+          toast('Welcome to diarine. Your little world is ready.', 'success');
+          navigate('/dashboard', { replace: true });
+        }
+      } finally {
+        submitLockRef.current = false;
+        setSubmitting(false);
       }
       return;
     }
 
     // Sign in
+    submitLockRef.current = true;
     setSubmitting(true);
-    const res = await signIn(trimmedEmail, password);
-    setSubmitting(false);
-    if (res.error) {
-      setErrorMsg(res.error);
-      return;
-    }
+    try {
+      const res = await signIn(trimmedEmail, password);
+      if (res.error) {
+        setErrorMsg(res.error);
+        return;
+      }
 
-    toast('Welcome back to your diary.', 'success');
-    navigate(redirectTo, { replace: true });
+      toast('Welcome back to your diary.', 'success');
+      navigate(redirectTo, { replace: true });
+    } finally {
+      submitLockRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
     <div className="min-h-screen bg-[#F5EEE5] paper-grain text-[#604B49] flex flex-col">
       <SetupBanner />
 
-      <header className="max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 flex items-center justify-between">
+      <header className="max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 flex items-center justify-between gap-2">
         <BrandLogo to="/" size="md" showTagline />
         <Link
           to="/"
-          className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm text-[#846E6B] hover:text-[#604B49] hover:bg-[#E8DCD2]/50 transition-colors"
+          className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-full px-3 sm:px-3.5 py-2 text-xs sm:text-sm text-[#846E6B] hover:text-[#604B49] hover:bg-[#E8DCD2]/50 transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Back home</span>
@@ -545,6 +566,26 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
               </button>
             )}
           </div>
+
+          {import.meta.env.DEV && (
+            <div className="rounded-2xl bg-[#E8DCD2]/55 border border-[#604B49]/15 p-3.5 text-center space-y-2">
+              <p className="text-[11px] text-[#846E6B]">
+                Local development only — explore the UI with isolated sample
+                entries without creating a Supabase account.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  enterDevPreview();
+                  toast('Entered Development Preview Mode (sample data).', 'info');
+                  navigate('/dashboard', { replace: true });
+                }}
+                className="w-full rounded-full bg-[#FAF6F0] border border-[#604B49]/20 py-2 px-4 text-xs font-medium text-[#604B49] hover:bg-[#E8DCD2]/80 transition-colors"
+              >
+                Explore Diary UI (Dev Preview)
+              </button>
+            </div>
+          )}
         </div>
       </main>
     </div>

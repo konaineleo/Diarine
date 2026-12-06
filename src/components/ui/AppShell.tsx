@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
 import {
   Home,
@@ -7,12 +7,15 @@ import {
   Sparkles,
   Clock,
   User,
+  Lock,
   LogOut,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { SetupBanner } from './SetupBanner';
 import { useAuth } from '../../contexts/AuthContext';
+import { DiaryLockContext } from '../../contexts/useDiaryLock';
 import { useToast } from '../../contexts/ToastContext';
+import { signOutWithImmediateLock } from '../../lib/lockUiCleanup';
 
 interface AppShellProps {
   children: ReactNode;
@@ -28,18 +31,53 @@ const NAV_ITEMS = [
 ];
 
 export function AppShell({ children }: AppShellProps) {
-  const { user, profile, signOut } = useAuth();
+  const { user, profile, signOut, isDevPreview, exitDevPreview } = useAuth();
+  const lockCtx = useContext(DiaryLockContext);
   const { toast } = useToast();
   const navigate = useNavigate();
 
   const handleLogout = async () => {
-    await signOut();
-    toast('Signed out safely.', 'info');
-    navigate('/', { replace: true });
+    const result = await signOutWithImmediateLock(() => lockCtx?.lockDiary(), signOut);
+    if (result.signedOut) {
+      toast(isDevPreview ? 'Exited preview mode.' : 'Signed out safely.', 'info');
+      navigate(isDevPreview ? '/auth' : '/', { replace: true });
+    } else {
+      toast('Diary locked locally, but sign-out did not complete cleanly. Please retry.', 'error');
+    }
+  };
+
+  const handleManualLock = () => {
+    if (!lockCtx) return;
+    lockCtx.lockDiary();
+    toast('Diary locked. Keys cleared from memory.', 'info');
   };
 
   return (
     <div className="min-h-screen bg-[#F5EEE5] paper-grain text-[#604B49] flex flex-col">
+      {import.meta.env.DEV
+        ? isDevPreview && (
+            <div className="bg-[#C8B6D9]/45 border-b border-[#604B49]/15 px-4 py-2 text-xs text-[#463533]">
+              <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>Development Preview Mode</strong> — Viewing sample data
+                  only. Changes stay local to this browser session and never touch
+                  Supabase.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    exitDevPreview();
+                    toast('Exited preview mode.', 'info');
+                    navigate('/auth', { replace: true });
+                  }}
+                  className="rounded-full bg-[#FAF6F0] border border-[#604B49]/20 px-3 py-1 font-medium text-[#604B49] hover:bg-[#E8DCD2] transition-colors"
+                >
+                  Exit Preview
+                </button>
+              </div>
+            </div>
+          )
+        : null}
       <SetupBanner />
 
       {/* Desktop / Tablet Top Navigation */}
@@ -49,7 +87,7 @@ export function AppShell({ children }: AppShellProps) {
 
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-1 lg:gap-2"
+            className="hidden lg:flex items-center gap-1 xl:gap-2 min-w-0"
           >
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
@@ -59,7 +97,7 @@ export function AppShell({ children }: AppShellProps) {
                     key={item.to}
                     to={item.to}
                     className={({ isActive }) =>
-                      `inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-all shadow-xs ${
+                      `whitespace-nowrap inline-flex items-center gap-1.5 xl:gap-2 rounded-full px-3 xl:px-4 py-2 text-xs xl:text-sm font-medium transition-all shadow-xs ${
                         isActive
                           ? 'bg-[#604B49] text-[#FAF6F0]'
                           : 'bg-[#D9AFA8]/55 text-[#604B49] hover:bg-[#D9AFA8]/80'
@@ -76,7 +114,7 @@ export function AppShell({ children }: AppShellProps) {
                   key={item.to}
                   to={item.to}
                   className={({ isActive }) =>
-                    `inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-medium transition-colors ${
+                    `whitespace-nowrap inline-flex items-center gap-1.5 rounded-full px-2.5 xl:px-3.5 py-2 text-xs xl:text-sm font-medium transition-colors ${
                       isActive
                         ? 'bg-[#E8DCD2] text-[#604B49]'
                         : 'text-[#846E6B] hover:text-[#604B49] hover:bg-[#E8DCD2]/50'
@@ -112,12 +150,23 @@ export function AppShell({ children }: AppShellProps) {
                     {profile?.username ? `@${profile.username}` : 'My space'}
                   </span>
                 </Link>
+                {lockCtx?.status === 'unlocked' && (
+                  <button
+                    type="button"
+                    onClick={handleManualLock}
+                    title="Lock diary"
+                    aria-label="Lock diary"
+                    className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center p-2 rounded-full text-[#604B49] hover:bg-[#E8DCD2]/60 transition-colors"
+                  >
+                    <Lock className="w-4 h-4" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleLogout()}
                   title="Sign out"
                   aria-label="Sign out"
-                  className="p-2 rounded-full text-[#846E6B] hover:text-[#9A544E] hover:bg-[#E8DCD2]/60 transition-colors"
+                  className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center p-2 rounded-full text-[#846E6B] hover:text-[#9A544E] hover:bg-[#E8DCD2]/60 transition-colors"
                 >
                   <LogOut className="w-4 h-4" />
                 </button>
@@ -135,14 +184,14 @@ export function AppShell({ children }: AppShellProps) {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-28 md:pb-14">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-28 lg:pb-14 min-w-0">
         {children}
       </main>
 
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[#604B49]/12 bg-[#FAF6F0]/95 backdrop-blur-md px-2 pb-[env(safe-area-inset-bottom)]"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[#604B49]/12 bg-[#FAF6F0]/95 backdrop-blur-md px-2 pb-[env(safe-area-inset-bottom)]"
       >
         <div className="grid grid-cols-6 items-center h-[68px] pb-1.5 max-w-lg mx-auto">
           {NAV_ITEMS.map((item) => {

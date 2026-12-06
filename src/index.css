@@ -10,9 +10,9 @@
   --color-brown-muted: #846E6B;
   --color-ink: #463533;
 
-  --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
-  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-hand: "Caveat", cursive;
+  --font-serif: "Cormorant Garamond", "Noto Serif Telugu", Georgia, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Telugu", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-hand: "Caveat", "Noto Serif Telugu", cursive;
 }
 
 @layer base {

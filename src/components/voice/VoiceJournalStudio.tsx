@@ -16,14 +16,22 @@ import {
   Loader2,
   Check,
 } from 'lucide-react';
-import { SUPPORTED_LANGUAGES, getLanguageOption } from '../../constants/languages';
+import {
+  SUPPORTED_LANGUAGES,
+  getLanguageOption,
+  isHinglishLanguage,
+  isRomanHindiLanguage,
+  isRomanScriptHindiMode,
+} from '../../constants/languages';
 import { MOOD_DEFINITIONS } from '../../constants/moods';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
+import { useDiaryLock } from '../../contexts/useDiaryLock';
 import { useVoiceRecorder } from '../../hooks/useVoiceRecorder';
 import { fetchMoods, saveDiaryEntry } from '../../lib/diaryService';
 import { formatDuration } from '../../lib/formatters';
 import type { DiaryEntry, InputMode, Mood } from '../../types/database';
+import { EntryTranslationPanel } from '../diary/EntryTranslationPanel';
 
 interface VoiceJournalStudioProps {
   initialMode?: InputMode;
@@ -34,8 +42,14 @@ export function VoiceJournalStudio({
   initialMode = 'voice',
   onSaved,
 }: VoiceJournalStudioProps) {
-  const { user, profile } = useAuth();
+  const { user, profile, isDevPreview } = useAuth();
+  const { status: lockStatus, sessionKeys } = useDiaryLock();
   const { toast } = useToast();
+  const e2eeEnabled = !isDevPreview && lockStatus !== 'unconfigured';
+  const e2ee = useMemo(
+    () => (isDevPreview ? undefined : { e2eeEnabled, sessionKeys }),
+    [e2eeEnabled, isDevPreview, sessionKeys],
+  );
 
   const [mode, setMode] = useState<InputMode>(initialMode);
   const [language, setLanguage] = useState<string>(
@@ -56,6 +70,7 @@ export function VoiceJournalStudio({
   const [photoPreviews, setPhotoPreviews] = useState<string[]>([]);
   const [attachAudio, setAttachAudio] = useState<boolean>(true);
   const [isFavorite, setIsFavorite] = useState<boolean>(false);
+  const [isPinned, setIsPinned] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [fallbackError, setFallbackError] = useState<string>('');
 
@@ -100,16 +115,34 @@ export function VoiceJournalStudio({
   const recorder = useVoiceRecorder({
     language,
     onFinalTranscript: handleFinalTranscript,
+    isDevPreview,
+    e2eeEnabled,
   });
 
   const activeLangOption = useMemo(() => getLanguageOption(language), [language]);
   const isRecording = recorder.status === 'recording';
+  const isRomanHindi = isRomanHindiLanguage(language);
+  const isHinglish = isHinglishLanguage(language);
+  const isAutoTranscribeRomanMode = isRomanScriptHindiMode(language);
+  const autoTranscribedBlobRef = useRef<Blob | null>(null);
+  const {
+    audioBlob: recorderAudioBlob,
+    status: recorderStatus,
+    transcribeWithFallback: runServerTranscription,
+  } = recorder;
+
+  const appendTranscriptSegment = useCallback((transcript: string) => {
+    const cleaned = transcript.trim();
+    if (!cleaned) return;
+    setContent((prev) => (prev.trim() ? `${prev.trimEnd()}\n${cleaned}` : cleaned));
+  }, []);
 
   const handleToggleRecording = async () => {
     setFallbackError('');
     if (isRecording) {
       recorder.stopRecording();
     } else {
+      autoTranscribedBlobRef.current = null;
       await recorder.startRecording();
     }
   };
@@ -123,14 +156,72 @@ export function VoiceJournalStudio({
       return;
     }
     if (result.text && result.text.trim()) {
-      setContent((prev) =>
-        prev.trim() ? `${prev.trimEnd()}\n${result.text!.trim()}` : result.text!.trim(),
+      appendTranscriptSegment(result.text);
+      toast(
+        result.warning
+          ? result.warning
+          : 'Audio transcribed in original language.',
+        result.warning ? 'info' : 'success',
       );
-      toast('Audio transcribed in original language.', 'success');
     } else {
       toast('No speech detected in the recording.', 'info');
     }
   };
+
+  // For legacy/unconfigured accounts only: auto-submit Roman Hindi / Hinglish audio.
+  // When E2EE is enabled, NEVER silently send private audio to external AI providers; require explicit click.
+  useEffect(() => {
+    if (
+      e2eeEnabled ||
+      !isAutoTranscribeRomanMode ||
+      recorderStatus !== 'stopped' ||
+      !recorderAudioBlob
+    ) {
+      return;
+    }
+    if (autoTranscribedBlobRef.current === recorderAudioBlob) {
+      return;
+    }
+
+    autoTranscribedBlobRef.current = recorderAudioBlob;
+    const targetBlob = recorderAudioBlob;
+
+    void (async () => {
+      setFallbackError('');
+      const result = await runServerTranscription(targetBlob);
+      if (result.error) {
+        setFallbackError(result.error);
+        toast(result.error, 'error');
+        return;
+      }
+      if (result.text && result.text.trim()) {
+        appendTranscriptSegment(result.text);
+        const modeName = isRomanHindi ? 'Roman Hindi' : 'Hinglish';
+        if (result.warning) {
+          toast(result.warning, 'info');
+        } else {
+          toast(
+            isDevPreview
+              ? `Dev Preview: ${modeName} sample transcript added.`
+              : `${modeName} audio transcribed. Review or edit below.`,
+            'success',
+          );
+        }
+      } else {
+        toast('No speech detected in the recording.', 'info');
+      }
+    })();
+  }, [
+    appendTranscriptSegment,
+    e2eeEnabled,
+    isAutoTranscribeRomanMode,
+    isDevPreview,
+    isRomanHindi,
+    recorderAudioBlob,
+    recorderStatus,
+    runServerTranscription,
+    toast,
+  ]);
 
   const handleAddTag = () => {
     const clean = tagInput.trim().toLowerCase().replace(/^#/, '');
@@ -174,29 +265,40 @@ export function VoiceJournalStudio({
     try {
       const finalContent =
         content.trim() || '(Voice note saved without text transcription)';
+      const validMoodId = moods.some((m) => m.id === selectedMoodId)
+        ? selectedMoodId
+        : null;
       const saved = await saveDiaryEntry({
         userId: user.id,
         title: title.trim() || null,
         content: finalContent,
         spokenLanguage: language,
         inputMode: mode,
-        moodId: selectedMoodId,
+        moodId: validMoodId,
         entryDate: new Date(entryDate).toISOString(),
         isFavorite,
+        isPinned,
         tags,
         newPhotoFiles: photos,
         audioBlob: attachAudio ? recorder.audioBlob : null,
         audioDurationSeconds:
           attachAudio && recorder.audioBlob ? recorder.durationSeconds : null,
+        e2ee,
       });
 
-      toast('Saved privately to your diary.', 'success');
+      toast(
+        e2eeEnabled
+          ? 'Encrypted in your browser and saved privately to your diary.'
+          : 'Saved privately to your diary.',
+        'success',
+      );
       setTitle('');
       setContent('');
       setTags([]);
       setPhotos([]);
       setSelectedMoodId(null);
       setIsFavorite(false);
+      setIsPinned(false);
       recorder.clearRecording();
       onSaved?.(saved);
     } catch (err) {
@@ -216,26 +318,27 @@ export function VoiceJournalStudio({
         }));
 
   return (
-    <form onSubmit={handleSave} className="space-y-6">
+    <div className="space-y-6">
+      <form onSubmit={handleSave} className="space-y-6">
       {/* Mode Switcher + Language Selection */}
       <div className="paper-card rounded-3xl p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div
           role="tablist"
           aria-label="Writing mode"
-          className="inline-flex rounded-full bg-[#E8DCD2]/70 p-1 self-start"
+          className="inline-flex flex-wrap sm:flex-nowrap max-w-full rounded-2xl sm:rounded-full bg-[#E8DCD2]/70 p-1 self-start gap-1 sm:gap-0"
         >
           <button
             type="button"
             role="tab"
             aria-selected={mode === 'voice'}
             onClick={() => setMode('voice')}
-            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-all ${
+            className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-full px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium whitespace-nowrap transition-all ${
               mode === 'voice'
                 ? 'bg-[#FAF6F0] text-[#604B49] shadow-xs'
                 : 'text-[#846E6B] hover:text-[#604B49]'
             }`}
           >
-            <Mic className="w-4 h-4" />
+            <Mic className="w-4 h-4 shrink-0" />
             <span>Speak your thoughts</span>
           </button>
           <button
@@ -243,13 +346,13 @@ export function VoiceJournalStudio({
             role="tab"
             aria-selected={mode === 'text'}
             onClick={() => setMode('text')}
-            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-all ${
+            className={`inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-full px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium whitespace-nowrap transition-all ${
               mode === 'text'
                 ? 'bg-[#FAF6F0] text-[#604B49] shadow-xs'
                 : 'text-[#846E6B] hover:text-[#604B49]'
             }`}
           >
-            <Keyboard className="w-4 h-4" />
+            <Keyboard className="w-4 h-4 shrink-0" />
             <span>Type your thoughts</span>
           </button>
         </div>
@@ -267,7 +370,7 @@ export function VoiceJournalStudio({
             value={language}
             disabled={isRecording}
             onChange={(e) => setLanguage(e.target.value)}
-            className="rounded-full bg-[#FAF6F0] border border-[#604B49]/20 px-4 py-2 text-sm text-[#604B49] focus:outline-none focus:border-[#604B49] disabled:opacity-60"
+            className="w-full sm:w-auto max-w-full min-w-0 rounded-full bg-[#FAF6F0] border border-[#604B49]/20 px-4 py-2 text-sm text-[#604B49] focus:outline-none focus:border-[#604B49] disabled:opacity-60"
           >
             {SUPPORTED_LANGUAGES.map((lang) => (
               <option key={lang.code} value={lang.code}>
@@ -323,15 +426,19 @@ export function VoiceJournalStudio({
                 }`}
               />
               <span>
-                {isRecording
-                  ? 'Recording'
-                  : recorder.status === 'stopped'
-                    ? 'Captured'
-                    : recorder.status === 'denied'
-                      ? 'Microphone Blocked'
-                      : recorder.status === 'unsupported'
-                        ? 'Recording Unsupported'
-                        : 'Ready to listen'}
+                {recorder.isTranscribingFallback && isAutoTranscribeRomanMode
+                  ? isRomanHindi
+                    ? 'Transcribing Roman Hindi audio…'
+                    : 'Transcribing Hinglish audio…'
+                  : isRecording
+                    ? 'Recording'
+                    : recorder.status === 'stopped'
+                      ? 'Captured'
+                      : recorder.status === 'denied'
+                        ? 'Microphone Blocked'
+                        : recorder.status === 'unsupported'
+                          ? 'Recording Unsupported'
+                          : 'Ready to listen'}
               </span>
               <span className="text-[#846E6B]">•</span>
               <span className="font-mono text-xs bg-[#E8DCD2]/70 px-2.5 py-0.5 rounded-full">
@@ -369,6 +476,17 @@ export function VoiceJournalStudio({
               >
                 {recorder.interimTranscript}…
               </div>
+            )}
+
+            {/* Roman Hindi / Hinglish Mode Hint */}
+            {isAutoTranscribeRomanMode && (
+              <p className="mt-3 text-[11px] text-[#846E6B] max-w-md">
+                {e2eeEnabled
+                  ? `Private E2EE mode: recorded ${isRomanHindi ? 'Roman Hindi' : 'Hinglish'} audio stays encrypted locally unless you explicitly tap Transcribe below.`
+                  : isRomanHindi
+                    ? 'Experimental Roman Hindi transcription: Hindi speech is transcribed in Latin script automatically when you stop recording.'
+                    : 'Experimental Hinglish transcription: mixed Hindi-English speech is preserved automatically when you stop recording.'}
+              </p>
             )}
 
             {/* Browser STT Notice or Permission Errors */}
@@ -410,7 +528,10 @@ export function VoiceJournalStudio({
                     </label>
                     <button
                       type="button"
-                      onClick={recorder.clearRecording}
+                      onClick={() => {
+                        autoTranscribedBlobRef.current = null;
+                        recorder.clearRecording();
+                      }}
                       className="inline-flex items-center gap-1 text-xs text-[#9A544E] hover:underline ml-2"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -423,7 +544,15 @@ export function VoiceJournalStudio({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <span className="text-[11px] text-[#846E6B]">
-                    Need transcription for an unsupported language or mixed speech?
+                    {e2eeEnabled
+                      ? 'Optional AI boundary: tapping Transcribe sends only this clip to /api/transcribe (Groq/OpenAI). Saved diary text & audio remain E2EE.'
+                      : isAutoTranscribeRomanMode
+                        ? recorder.isTranscribingFallback
+                          ? isRomanHindi
+                            ? 'Transcribing Roman Hindi audio automatically…'
+                            : 'Transcribing Hinglish audio automatically…'
+                          : `${isRomanHindi ? 'Roman Hindi' : 'Hinglish'} audio auto-transcribes on stop. You can re-run if needed.`
+                        : 'Need transcription for an unsupported language or mixed speech?'}
                   </span>
                   <button
                     type="button"
@@ -436,7 +565,17 @@ export function VoiceJournalStudio({
                     ) : (
                       <Sparkles className="w-3.5 h-3.5" />
                     )}
-                    <span>Transcribe Recorded Audio (Fallback)</span>
+                    <span>
+                      {recorder.isTranscribingFallback
+                        ? 'Transcribing…'
+                        : e2eeEnabled
+                          ? 'Transcribe Audio with AI'
+                          : isRomanHindi
+                            ? 'Re-run Roman Hindi Transcription'
+                            : isHinglish
+                              ? 'Re-run Hinglish Transcription'
+                              : 'Transcribe Recorded Audio (Fallback)'}
+                    </span>
                   </button>
                 </div>
 
@@ -456,7 +595,11 @@ export function VoiceJournalStudio({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#604B49]/10 pb-4">
           <div className="flex items-center gap-2 text-xs text-[#846E6B]">
             <Lock className="w-3.5 h-3.5 text-[#5D8570]" />
-            <span>Private by default — only you can read your diary</span>
+            <span>
+              {e2eeEnabled
+                ? 'End-to-end encrypted in your browser before saving'
+                : 'Private by default — only you can read your diary'}
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <Calendar className="w-4 h-4 text-[#846E6B]" />
@@ -639,15 +782,26 @@ export function VoiceJournalStudio({
 
         {/* Save Footer */}
         <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-[#604B49]/10">
-          <label className="inline-flex items-center gap-2 text-sm text-[#604B49] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={isFavorite}
-              onChange={(e) => setIsFavorite(e.target.checked)}
-              className="accent-[#604B49] rounded"
-            />
-            <span>Mark as a favorite memory</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-5">
+            <label className="inline-flex items-center gap-2 text-sm text-[#604B49] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isFavorite}
+                onChange={(e) => setIsFavorite(e.target.checked)}
+                className="accent-[#604B49] rounded"
+              />
+              <span>Mark as a favorite memory</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-sm text-[#604B49] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isPinned}
+                onChange={(e) => setIsPinned(e.target.checked)}
+                className="accent-[#604B49] rounded"
+              />
+              <span>Pin to top of My Diary</span>
+            </label>
+          </div>
 
           <button
             type="submit"
@@ -660,5 +814,14 @@ export function VoiceJournalStudio({
         </div>
       </div>
     </form>
+
+    {content.trim().length > 0 && (
+      <EntryTranslationPanel
+        compact
+        sourceText={content}
+        sourceLanguage={language}
+      />
+    )}
+    </div>
   );
 }

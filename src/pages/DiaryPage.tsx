@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Search,
   Heart,
+  Pin,
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   X,
   Volume2,
   Image as ImageIcon,
+  AlertCircle,
 } from 'lucide-react';
 import { AppShell } from '../components/ui/AppShell';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -19,11 +21,17 @@ import { LoadingSpinner } from '../components/ui/LoadingSpinner';
 import { getLanguageOption } from '../constants/languages';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { useDiaryLock } from '../contexts/useDiaryLock';
+import {
+  useEntryToggleController,
+  type ToggleableEntryField,
+} from '../hooks/useEntryToggleController';
 import {
   fetchDiaryEntries,
   fetchMoods,
   fetchUserTags,
   toggleDiaryFavorite,
+  toggleDiaryPinned,
 } from '../lib/diaryService';
 import {
   formatJournalTime,
@@ -33,52 +41,69 @@ import {
 import type { DiaryEntry, Mood, Tag } from '../types/database';
 
 export function DiaryPage() {
-  const { user, configured } = useAuth();
+  const { user, configured, isDevPreview } = useAuth();
+  const { status: lockStatus, sessionKeys } = useDiaryLock();
   const { toast } = useToast();
+  const canLoad = configured || isDevPreview;
+  const e2eeEnabled = !isDevPreview && lockStatus !== 'unconfigured';
+  const e2ee = useMemo(
+    () => (isDevPreview ? undefined : { e2eeEnabled, sessionKeys }),
+    [e2eeEnabled, isDevPreview, sessionKeys],
+  );
 
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
   const [moods, setMoods] = useState<Mood[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(canLoad);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const [search, setSearch] = useState('');
   const [selectedMoodId, setSelectedMoodId] = useState<string>('all');
   const [selectedTag, setSelectedTag] = useState<string>('all');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [pinnedOnly, setPinnedOnly] = useState(false);
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const [calendarMonth, setCalendarMonth] = useState<Date>(() => {
     const d = new Date();
     return new Date(d.getFullYear(), d.getMonth(), 1);
   });
 
-  useEffect(() => {
-    if (!user || !configured) return;
-    let active = true;
-    Promise.all([
-      fetchDiaryEntries(user.id),
-      fetchMoods().catch(() => []),
-      fetchUserTags(user.id).catch(() => []),
-    ])
-      .then(([entryRows, moodRows, tagRows]) => {
-        if (!active) return;
-        setEntries(entryRows);
-        setMoods(moodRows);
-        setTags(tagRows);
-      })
-      .catch((err) => {
-        toast(
-          err instanceof Error ? err.message : 'Unable to load diary entries.',
-          'error',
-        );
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+  const loadDiary = useCallback(async () => {
+    if (!user || !canLoad) return;
+    if (e2eeEnabled && !sessionKeys) return;
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const [entryRows, moodRows, legacyTagRows] = await Promise.all([
+        fetchDiaryEntries(user.id, e2ee),
+        fetchMoods().catch(() => []),
+        fetchUserTags(user.id).catch(() => []),
+      ]);
+      const tagMap = new Map<string, Tag>();
+      for (const t of legacyTagRows) {
+        tagMap.set(t.name, t);
+      }
+      for (const entry of entryRows) {
+        for (const t of entry.tags ?? []) {
+          if (!tagMap.has(t.name)) tagMap.set(t.name, t);
+        }
+      }
+      setEntries(entryRows);
+      setMoods(moodRows);
+      setTags(Array.from(tagMap.values()).sort((a, b) => a.name.localeCompare(b.name)));
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to load diary entries.';
+      setErrorMsg(msg);
+      toast(msg, 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [user, canLoad, e2eeEnabled, sessionKeys, e2ee, toast]);
 
-    return () => {
-      active = false;
-    };
-  }, [user, configured, toast]);
+  useEffect(() => {
+    void loadDiary();
+  }, [loadDiary]);
 
   const entryDatesMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -91,25 +116,52 @@ export function DiaryPage() {
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return entries.filter((entry) => {
-      if (favoritesOnly && !entry.is_favorite) return false;
-      if (selectedMoodId !== 'all' && entry.mood_id !== selectedMoodId) return false;
-      if (
-        selectedTag !== 'all' &&
-        !(entry.tags ?? []).some((t) => t.name === selectedTag)
-      ) {
-        return false;
-      }
-      if (selectedDateKey && toLocalDateKey(entry.entry_date) !== selectedDateKey) {
-        return false;
-      }
-      if (q) {
-        const hay = `${entry.title || ''} ${entry.content}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [entries, favoritesOnly, selectedMoodId, selectedTag, selectedDateKey, search]);
+    return entries
+      .filter((entry) => {
+        if (favoritesOnly && !entry.is_favorite) return false;
+        if (pinnedOnly && !entry.is_pinned) return false;
+        if (selectedMoodId !== 'all' && entry.mood_id !== selectedMoodId) return false;
+        if (
+          selectedTag !== 'all' &&
+          !(entry.tags ?? []).some((t) => t.name === selectedTag)
+        ) {
+          return false;
+        }
+        if (selectedDateKey && toLocalDateKey(entry.entry_date) !== selectedDateKey) {
+          return false;
+        }
+        if (q) {
+          const hay = `${entry.title || ''} ${entry.content}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1;
+        return new Date(b.entry_date).getTime() - new Date(a.entry_date).getTime();
+      });
+  }, [
+    entries,
+    favoritesOnly,
+    pinnedOnly,
+    selectedMoodId,
+    selectedTag,
+    selectedDateKey,
+    search,
+  ]);
+
+  const { executeToggle } = useEntryToggleController();
+
+  const applyEntryToggleField = useCallback(
+    (entryId: string, field: ToggleableEntryField, value: boolean) => {
+      setEntries((prev) =>
+        prev.map((item) =>
+          item.id === entryId ? { ...item, [field]: value } : item,
+        ),
+      );
+    },
+    [],
+  );
 
   const handleToggleFavorite = async (
     e: React.MouseEvent,
@@ -118,21 +170,39 @@ export function DiaryPage() {
     e.preventDefault();
     e.stopPropagation();
     if (!user) return;
-    const next = !entry.is_favorite;
-    setEntries((prev) =>
-      prev.map((item) =>
-        item.id === entry.id ? { ...item, is_favorite: next } : item,
-      ),
-    );
-    try {
-      await toggleDiaryFavorite(entry.id, user.id, next);
-    } catch {
-      setEntries((prev) =>
-        prev.map((item) =>
-          item.id === entry.id ? { ...item, is_favorite: !next } : item,
-        ),
-      );
+    const outcome = await executeToggle({
+      entry,
+      field: 'is_favorite',
+      applyFieldState: applyEntryToggleField,
+      persist: (entryId, nextValue) =>
+        toggleDiaryFavorite(entryId, user.id, nextValue, e2ee),
+    });
+    if (outcome.status === 'rolled_back') {
       toast('Could not update favorite state.', 'error');
+    }
+  };
+
+  const handleTogglePinned = async (
+    e: React.MouseEvent,
+    entry: DiaryEntry,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!user) return;
+    const outcome = await executeToggle({
+      entry,
+      field: 'is_pinned',
+      applyFieldState: applyEntryToggleField,
+      persist: (entryId, nextValue) =>
+        toggleDiaryPinned(entryId, user.id, nextValue, e2ee),
+    });
+    if (outcome.status === 'committed') {
+      toast(
+        outcome.nextValue ? 'Pinned to top of My Diary.' : 'Unpinned entry.',
+        'info',
+      );
+    } else if (outcome.status === 'rolled_back') {
+      toast('Could not update pin state.', 'error');
     }
   };
 
@@ -151,6 +221,7 @@ export function DiaryPage() {
     setSelectedMoodId('all');
     setSelectedTag('all');
     setFavoritesOnly(false);
+    setPinnedOnly(false);
     setSelectedDateKey(null);
   };
 
@@ -159,6 +230,7 @@ export function DiaryPage() {
     selectedMoodId !== 'all' ||
     selectedTag !== 'all' ||
     favoritesOnly ||
+    pinnedOnly ||
     Boolean(selectedDateKey);
 
   return (
@@ -249,7 +321,7 @@ export function DiaryPage() {
                           onClick={() =>
                             setSelectedDateKey(isSelected ? null : key)
                           }
-                          className={`relative h-9 rounded-xl text-xs font-medium transition-all flex flex-col items-center justify-center ${
+                          className={`relative min-h-[40px] rounded-xl text-xs font-medium transition-all flex flex-col items-center justify-center ${
                             isSelected
                               ? 'bg-[#604B49] text-[#FAF6F0]'
                               : count > 0
@@ -339,15 +411,26 @@ export function DiaryPage() {
                   </select>
                 </div>
 
-                <label className="flex items-center gap-2 text-sm text-[#604B49] cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={favoritesOnly}
-                    onChange={(e) => setFavoritesOnly(e.target.checked)}
-                    className="accent-[#604B49] rounded"
-                  />
-                  <span>Favorites only</span>
-                </label>
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-center gap-2 text-sm text-[#604B49] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pinnedOnly}
+                      onChange={(e) => setPinnedOnly(e.target.checked)}
+                      className="accent-[#604B49] rounded"
+                    />
+                    <span>Pinned only</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-sm text-[#604B49] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={favoritesOnly}
+                      onChange={(e) => setFavoritesOnly(e.target.checked)}
+                      className="accent-[#604B49] rounded"
+                    />
+                    <span>Favorites only</span>
+                  </label>
+                </div>
 
                 {hasActiveFilters && (
                   <button
@@ -362,7 +445,25 @@ export function DiaryPage() {
             </aside>
 
             {/* Diary Entries List */}
-            <div className="lg:col-span-8 space-y-4">
+            <div className="lg:col-span-8 min-w-0 space-y-4">
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="rounded-3xl bg-[#D9AFA8]/30 border border-[#9A544E]/25 px-5 py-4 text-xs text-[#9A544E] flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{errorMsg}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadDiary()}
+                    className="rounded-full bg-[#FAF6F0] px-3 py-1 font-medium text-[#604B49] hover:bg-[#E8DCD2]"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
               {filteredEntries.length === 0 ? (
                 <EmptyState
                   icon={<CalendarIcon className="w-6 h-6" />}
@@ -416,7 +517,12 @@ export function DiaryPage() {
                           <span>{langInfo.label}</span>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {entry.is_pinned && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#E8DCD2] px-2.5 py-0.5 text-[11px] font-medium text-[#604B49]">
+                              <Pin className="w-3 h-3" /> Pinned
+                            </span>
+                          )}
                           {entry.mood && (
                             <span
                               style={{ backgroundColor: entry.mood.color_hex }}
@@ -443,6 +549,23 @@ export function DiaryPage() {
                           )}
                           <button
                             type="button"
+                            onClick={(e) => void handleTogglePinned(e, entry)}
+                            aria-label={
+                              entry.is_pinned ? 'Unpin entry' : 'Pin entry'
+                            }
+                            title={entry.is_pinned ? 'Unpin entry' : 'Pin entry'}
+                            className="p-1.5 rounded-full hover:bg-[#E8DCD2]/70 transition-colors"
+                          >
+                            <Pin
+                              className={`w-4 h-4 ${
+                                entry.is_pinned
+                                  ? 'fill-[#604B49] text-[#604B49]'
+                                  : 'text-[#846E6B]'
+                              }`}
+                            />
+                          </button>
+                          <button
+                            type="button"
                             onClick={(e) => void handleToggleFavorite(e, entry)}
                             aria-label={
                               entry.is_favorite
@@ -464,14 +587,14 @@ export function DiaryPage() {
 
                       <h2
                         dir={langInfo.direction || 'ltr'}
-                        className="font-serif-display text-2xl font-semibold text-[#463533] mt-2"
+                        className="font-serif-display text-2xl font-semibold text-[#463533] mt-2 [overflow-wrap:anywhere]"
                       >
                         {entry.title || 'Untitled page'}
                       </h2>
 
                       <p
                         dir={langInfo.direction || 'ltr'}
-                        className="mt-2 text-sm text-[#604B49]/90 leading-relaxed line-clamp-3 whitespace-pre-line"
+                        className="mt-2 text-sm text-[#604B49]/90 leading-relaxed line-clamp-3 whitespace-pre-line [overflow-wrap:anywhere]"
                       >
                         {entry.content}
                       </p>

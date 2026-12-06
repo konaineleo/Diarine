@@ -44,7 +44,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        className="fixed bottom-20 md:bottom-6 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
+        className="fixed top-20 right-4 lg:top-auto lg:bottom-6 z-[60] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
       >
         {items.map((item) => (
           <div
@@ -65,7 +65,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               type="button"
               onClick={() => dismiss(item.id)}
               aria-label="Dismiss notification"
-              className="text-[#846E6B] hover:text-[#604B49] transition-colors"
+              className="-my-2 -mr-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-full text-[#846E6B] hover:text-[#604B49] hover:bg-[#E8DCD2]/50 transition-colors shrink-0"
             >
               <X className="w-4 h-4" />
             </button>

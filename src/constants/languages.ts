@@ -39,6 +39,18 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     direction: 'rtl',
   },
   {
+    code: 'hi-Latn',
+    label: 'Roman Hindi',
+    nativeName: 'Hindi in Roman script',
+    sampleGreeting: 'Aaj dil ki baat Roman Hindi mein likho ya bolo.',
+  },
+  {
+    code: 'hinglish',
+    label: 'Hinglish',
+    nativeName: 'Roman Hindi + English',
+    sampleGreeting: 'Aaj dil ki baat Hinglish mein bolo — Hindi and English together.',
+  },
+  {
     code: 'ta-IN',
     label: 'Tamil',
     nativeName: 'தமிழ்',
@@ -100,6 +112,18 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     nativeName: 'Multilingual (Fallback Whisper)',
   },
 ];
+
+export function isRomanHindiLanguage(code?: string | null): boolean {
+  return Boolean(code && code.trim().toLowerCase() === 'hi-latn');
+}
+
+export function isHinglishLanguage(code?: string | null): boolean {
+  return Boolean(code && code.trim().toLowerCase() === 'hinglish');
+}
+
+export function isRomanScriptHindiMode(code?: string | null): boolean {
+  return isRomanHindiLanguage(code) || isHinglishLanguage(code);
+}
 
 export function getLanguageOption(code?: string | null): LanguageOption {
   return (

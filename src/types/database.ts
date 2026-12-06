@@ -54,6 +54,16 @@ export interface Tag {
   created_at: string;
 }
 
+export type EntryMigrationState =
+  | 'plaintext'
+  | 'db_committed_cleanup_pending'
+  | 'encrypted';
+
+export interface EncryptedMediaMetadata {
+  kind: 'photo' | 'audio';
+  mime_type: string;
+}
+
 export interface DiaryEntry {
   id: string;
   user_id: string;
@@ -64,6 +74,7 @@ export interface DiaryEntry {
   mood_id: string | null;
   entry_date: string;
   is_favorite: boolean;
+  is_pinned: boolean;
   photo_paths: string[];
   audio_path: string | null;
   audio_duration_seconds: number | null;
@@ -71,6 +82,41 @@ export interface DiaryEntry {
   updated_at: string;
   mood?: Mood | null;
   tags?: Tag[];
+  encryption_version?: number;
+  dmk_epoch?: number | null;
+  migration_state?: EntryMigrationState;
+  migration_tx_id?: string | null;
+  pending_legacy_media?: string[];
+  media_metadata?: Record<string, EncryptedMediaMetadata>;
+}
+
+export type TranslationTargetLanguage = 'en' | 'hi' | 'te' | 'ur';
+
+export interface EntryTranslation {
+  id: string;
+  entry_id: string;
+  user_id: string;
+  source_language: string;
+  target_language: TranslationTargetLanguage;
+  source_content_hash: string;
+  translated_text: string;
+  provider: string;
+  created_at: string;
+  updated_at: string;
+  encryption_version?: number;
+  dmk_epoch?: number | null;
+  target_language_hmac?: string | null;
+}
+
+export interface VoiceRecording {
+  id: string;
+  user_id: string;
+  entry_id: string;
+  storage_path: string;
+  mime_type: string;
+  duration_seconds: number | null;
+  language_code: string;
+  created_at: string;
 }
 
 export interface PublicThoughtFeedItem {

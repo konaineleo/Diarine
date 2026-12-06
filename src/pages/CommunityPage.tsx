@@ -49,12 +49,13 @@ const REPORT_REASONS = [
 ];
 
 export function CommunityPage() {
-  const { user, configured } = useAuth();
+  const { user, configured, isDevPreview } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const canLoad = configured || isDevPreview;
 
   const [thoughts, setThoughts] = useState<PublicThoughtFeedItem[]>([]);
-  const [loading, setLoading] = useState(configured);
+  const [loading, setLoading] = useState(canLoad);
   const [category, setCategory] = useState<ThoughtCategory | 'All'>('All');
   const [search, setSearch] = useState('');
 
@@ -85,7 +86,7 @@ export function CommunityPage() {
   const [submittingReport, setSubmittingReport] = useState(false);
 
   const loadThoughts = useCallback(async () => {
-    if (!configured) {
+    if (!canLoad) {
       setLoading(false);
       return;
     }
@@ -103,7 +104,7 @@ export function CommunityPage() {
     } finally {
       setLoading(false);
     }
-  }, [configured, category, search, toast]);
+  }, [canLoad, category, search, toast]);
 
   useEffect(() => {
     void loadThoughts();
@@ -147,7 +148,7 @@ export function CommunityPage() {
     }
     setExpandedCommentsId(thoughtId);
     setCommentInput('');
-    if (!configured) return;
+    if (!canLoad) return;
 
     setLoadingCommentsId(thoughtId);
     try {
@@ -418,7 +419,7 @@ export function CommunityPage() {
                   {/* Thought content */}
                   <p
                     dir={langOption.direction || 'ltr'}
-                    className="font-serif-display text-[22px] leading-relaxed text-[#463533] whitespace-pre-line"
+                    className="font-serif-display text-[22px] leading-relaxed text-[#463533] whitespace-pre-line [overflow-wrap:anywhere]"
                   >
                     {item.content}
                   </p>
@@ -612,9 +613,9 @@ export function CommunityPage() {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#463533]/40 p-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-[#463533]/40 p-3 sm:p-4 backdrop-blur-[2px] overflow-y-auto"
         >
-          <div className="paper-card w-full max-w-md rounded-3xl p-6 space-y-4">
+          <div className="paper-card w-full max-w-md rounded-3xl p-5 sm:p-6 space-y-4 my-auto max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="font-serif-display text-2xl font-semibold text-[#463533]">
                 Report Thought
@@ -622,7 +623,8 @@ export function CommunityPage() {
               <button
                 type="button"
                 onClick={() => setReportTarget(null)}
-                className="p-1.5 rounded-full text-[#846E6B] hover:bg-[#E8DCD2]/60"
+                aria-label="Close report dialog"
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center p-2 rounded-full text-[#846E6B] hover:bg-[#E8DCD2]/60"
               >
                 <X className="w-4 h-4" />
               </button>
