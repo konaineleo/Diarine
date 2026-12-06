@@ -163,9 +163,10 @@ describe.skipIf(!HAS_LOCAL_PG17)('009_revoke_direct_key_table_writes.sql hardeni
          end $$;
          alter schema public owner to diarine_migrator;
          grant all on schema public to diarine_migrator with grant option;
-         grant usage on schema auth to diarine_migrator with grant option;
-         grant execute on function auth.uid() to diarine_migrator with grant option;
-         grant anon, authenticated to diarine_migrator with admin option;`,
+         grant anon, authenticated to diarine_migrator with admin option;
+         -- Simulate hosted Supabase restrictions: migrator and PUBLIC lack auth GRANT OPTION / schema auth USAGE
+         revoke all on schema auth from public, diarine_migrator;
+         revoke all on function auth.uid() from public, diarine_migrator;`,
       );
       for (const f of [
         '001_initial_schema.sql',
@@ -266,6 +267,31 @@ describe.skipIf(!HAS_LOCAL_PG17)('009_revoke_direct_key_table_writes.sql hardeni
           || ':' || has_schema_privilege('public', 'public', 'CREATE');`,
     );
     expect(publicSchemaPrivs).toBe('true:false:false:false:false');
+
+    const authIsolation = psql(
+      'diarine_009',
+      `select has_schema_privilege('diarine_migrator', 'auth', 'USAGE WITH GRANT OPTION')
+          || ':' || has_function_privilege('diarine_migrator', 'auth.uid()', 'EXECUTE WITH GRANT OPTION')
+          || ':' || has_schema_privilege('diarine_key_manager', 'auth', 'USAGE')
+          || ':' || has_function_privilege('diarine_key_manager', 'auth.uid()', 'EXECUTE');`,
+    );
+    expect(authIsolation).toBe('false:false:false:false');
+
+    const helperMeta = psql(
+      'diarine_009',
+      `select p.prosecdef
+          || ':' || r.rolname
+          || ':' || coalesce(array_to_string(p.proconfig, '|'), '')
+          || ':' || has_function_privilege('authenticated', p.oid, 'EXECUTE')
+          || ':' || has_function_privilege('diarine_key_manager', p.oid, 'EXECUTE')
+          || ':' || has_function_privilege('anon', p.oid, 'EXECUTE')
+          || ':' || has_function_privilege('public', p.oid, 'EXECUTE')
+       from pg_proc p
+       join pg_roles r on r.oid = p.proowner
+       where p.proname = 'diarine_request_uid'
+         and p.pronamespace = 'public'::regnamespace;`,
+    );
+    expect(helperMeta).toBe('false:diarine_key_manager:search_path=pg_catalog, pg_temp:true:true:false:false');
 
     const rpcOwners = psql(
       'diarine_009',
@@ -479,5 +505,98 @@ describe.skipIf(!HAS_LOCAL_PG17)('009_revoke_direct_key_table_writes.sql hardeni
        commit;`,
     );
     expect(psql('diarine_009', `select count(*) from public.diary_entries where id = '${entryId}';`)).toBe('1');
+  }, 30_000);
+
+  it('8. resolves both JWT claim formats cleanly and fails closed for absent, empty, or malformed subjects', () => {
+    // 1. Both GUCs missing -> NULL & RPC fails closed
+    expect(
+      psql(
+        'diarine_009',
+        `begin; set local role authenticated;
+         select coalesce(public.diarine_request_uid()::text, '<null>');
+         commit;`,
+      ),
+    ).toBe('<null>');
+
+    expect(
+      psqlExpectFail(
+        'diarine_009',
+        `begin; set local role authenticated;
+         select public.init_user_encryption_keys(
+           'pk-sign-1', 'argon2id', '{"m":32768,"t":2,"p":1}'::jsonb, 's',
+           '{"v":1,"iv":"iv-pw","ciphertext":"c"}'::jsonb,
+           'hkdf-sha256-v1', 'rk-salt-1', '{"v":1,"iv":"iv-rk-1","ciphertext":"ct-rk-1"}'::jsonb,
+           '${buildBody({ uid: userB, seq: 1, pwVer: 1, pwSalt: 's', pwCt: 'c', prevHash: null })}'::jsonb, 'sig-missing'
+         );`,
+      ),
+    ).toContain('Authentication required');
+
+    // 2. Whitespace/empty request.jwt.claim.sub and malformed subjects fail closed
+    const badSubjectsSql = [
+      `set local "request.jwt.claim.sub" = '';`,
+      `set local "request.jwt.claim.sub" = '   ';`,
+      `set local "request.jwt.claim.sub" = 'not-a-uuid'; set local "request.jwt.claims" = '{"sub":"${userB}"}';`,
+      `set local "request.jwt.claims" = 'not-json';`,
+      `set local "request.jwt.claims" = '[]';`,
+      `set local "request.jwt.claims" = '{"role":"authenticated"}';`,
+      `set local "request.jwt.claims" = '{"sub":""}';`,
+      `set local "request.jwt.claims" = '{"sub":"invalid-uuid"}';`,
+    ];
+    for (const stmt of badSubjectsSql) {
+      expect(
+        psql(
+          'diarine_009',
+          `begin; set local role authenticated; ${stmt}
+           select coalesce(public.diarine_request_uid()::text, '<null>');
+           commit;`,
+        ),
+      ).toBe('<null>');
+    }
+
+    // anon cannot even execute public.diarine_request_uid()
+    expect(
+      psqlExpectFail(
+        'diarine_009',
+        `begin; set local role anon; select public.diarine_request_uid();`,
+      ),
+    ).toContain('permission denied');
+
+    // 3. Valid request.jwt.claim.sub works
+    expect(
+      psql(
+        'diarine_009',
+        `begin; set local role authenticated; set local "request.jwt.claim.sub" = '${userA}';
+         select public.diarine_request_uid()::text;
+         commit;`,
+      ),
+    ).toBe(userA);
+
+    // 4. Valid request.jwt.claims JSON object (with request.jwt.claim.sub empty) initializes, rotates, and enforces RLS for userB
+    const claimsJson = JSON.stringify({ sub: userB, role: 'authenticated' });
+    const bodyB1 = buildBody({ uid: userB, seq: 1, pwVer: 1, pwSalt: 'b-pw-1', pwCt: 'b-ct-1', prevHash: null });
+    expect(
+      psql(
+        'diarine_009',
+        `begin; set local role authenticated; set local "request.jwt.claim.sub" = ''; set local "request.jwt.claims" = '${claimsJson}';
+         select (public.init_user_encryption_keys(
+           'pk-sign-1', 'argon2id', '{"m":32768,"t":2,"p":1}'::jsonb, 'b-pw-1',
+           '{"v":1,"iv":"iv-pw","ciphertext":"b-ct-1"}'::jsonb,
+           'hkdf-sha256-v1', 'rk-salt-1', '{"v":1,"iv":"iv-rk-1","ciphertext":"ct-rk-1"}'::jsonb,
+           '${bodyB1}'::jsonb, 'sig-b-1'
+         )).user_id::text;
+         commit;`,
+      ),
+    ).toBe(userB);
+
+    // Cross-user isolation under request.jwt.claims: userB sees only its own key row (seq=1), never userA's
+    expect(
+      psql(
+        'diarine_009',
+        `begin; set local role authenticated; set local "request.jwt.claims" = '${claimsJson}';
+         select count(*) || ':' || max(history_seq) || ':' || bool_and(user_id = '${userB}'::uuid)
+         from public.user_encryption_keys;
+         commit;`,
+      ),
+    ).toBe('1:1:true');
   }, 30_000);
 });
