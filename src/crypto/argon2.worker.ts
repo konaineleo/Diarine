@@ -113,12 +113,28 @@ function isDedicatedWorkerContext(scope: unknown): scope is WorkerGlobalLike {
 if (isDedicatedWorkerContext(globalThis)) {
   const workerScope = globalThis as unknown as WorkerGlobalLike;
   workerScope.addEventListener('message', (event: MessageEvent<Argon2WorkerRequest>) => {
-    void executeArgon2WorkerRequest(event.data).then((response) => {
-      if (response.ok) {
-        workerScope.postMessage(response, [response.keyBytes.buffer]);
-      } else {
-        workerScope.postMessage(response);
-      }
-    });
+    void executeArgon2WorkerRequest(event.data)
+      .then((response) => {
+        if (response.ok) {
+          workerScope.postMessage(response, [response.keyBytes.buffer]);
+        } else {
+          workerScope.postMessage(response);
+        }
+      })
+      .catch((err) => {
+        try {
+          workerScope.postMessage({
+            requestId: event?.data?.requestId ?? '',
+            ok: false,
+            code: 'WORKER_ERROR',
+            message: err instanceof Error ? err.message : 'Argon2id worker unexpected failure.',
+          });
+        } catch {
+          // Ignore postMessage failure if worker context is closing
+        }
+      })
+      .finally(() => {
+        wipeBytes(event?.data?.passwordBytes, event?.data?.saltBytes);
+      });
   });
 }

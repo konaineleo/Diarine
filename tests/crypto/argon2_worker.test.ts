@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   executeArgon2WorkerRequest,
   type Argon2WorkerRequest,
@@ -10,6 +10,7 @@ import {
   generateSalt,
   validateArgon2idParams,
   validateKdfSalt,
+  wipeBytes,
   type WorkerLike,
 } from '../../src/crypto/index.ts';
 
@@ -180,4 +181,180 @@ describe('Argon2id parameter validation & Web Worker error handling', () => {
       }),
     ).rejects.toMatchObject({ code: 'WORKER_ERROR' });
   });
+
+  it('safely handles detached/transferred ArrayBuffers across wipeBytes and Worker success/failure paths', async () => {
+    // 1. wipeBytes skips detached buffers while still zeroizing accessible buffers
+    const transferredBuf = new Uint8Array([1, 2, 3, 4]);
+    const stillAttachedBuf = new Uint8Array([9, 8, 7, 6]);
+    const cloned = structuredClone(transferredBuf, { transfer: [transferredBuf.buffer] });
+    expect(cloned).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(transferredBuf.buffer.detached).toBe(true);
+
+    expect(() => wipeBytes(transferredBuf, null, undefined, stillAttachedBuf)).not.toThrow();
+    expect(stillAttachedBuf).toEqual(new Uint8Array([0, 0, 0, 0]));
+
+    const salt = generateSalt(16);
+
+    // 2. Real transfer-detaching Worker success path
+    let successTerminated = false;
+    let transferredRequestCount = 0;
+    const transferringSuccessWorker = (): WorkerLike => {
+      const msgListeners = new Set<(ev: unknown) => void>();
+      return {
+        addEventListener(type, fn) {
+          if (type === 'message') msgListeners.add(fn);
+        },
+        removeEventListener(type, fn) {
+          if (type === 'message') msgListeners.delete(fn);
+        },
+        postMessage(message, transfer) {
+          const clonedMsg = structuredClone(message, { transfer }) as Argon2WorkerRequest;
+          transferredRequestCount += 1;
+          queueMicrotask(() => {
+            void executeArgon2WorkerRequest(clonedMsg).then((resp) => {
+              const transferBack = resp.ok ? [resp.keyBytes.buffer] : undefined;
+              const outResp = structuredClone(resp, { transfer: transferBack });
+              for (const fn of msgListeners) {
+                fn({ data: outResp });
+              }
+            });
+          });
+        },
+        terminate() {
+          successTerminated = true;
+        },
+      };
+    };
+
+    const derived = await derivePasswordKekBytes(
+      'Real-Transfer-Pass-01!',
+      salt,
+      ARGON2ID_PRESETS.interactive,
+      { workerFactory: transferringSuccessWorker },
+    );
+    expect(transferredRequestCount).toBe(1);
+    expect(derived.byteLength).toBe(32);
+    expect(successTerminated).toBe(true);
+
+    // 3. Worker error AFTER buffers were transferred/detached (including empty ErrorEvent.message)
+    for (const rawMsg of ['Module worker script load failed', '']) {
+      let crashedTerminated = false;
+      const transferringErrorWorker = (): WorkerLike => {
+        const errorListeners = new Set<(ev: unknown) => void>();
+        return {
+          addEventListener(type, fn) {
+            if (type === 'error') errorListeners.add(fn);
+          },
+          removeEventListener(type, fn) {
+            if (type === 'error') errorListeners.delete(fn);
+          },
+          postMessage(message, transfer) {
+            const req = message as Argon2WorkerRequest;
+            structuredClone(message, { transfer });
+            expect(req.passwordBytes.buffer.detached).toBe(true);
+            expect(req.saltBytes.buffer.detached).toBe(true);
+            queueMicrotask(() => {
+              for (const fn of errorListeners) {
+                fn({ message: rawMsg });
+              }
+            });
+          },
+          terminate() {
+            crashedTerminated = true;
+          },
+        };
+      };
+
+      const expectedText = rawMsg || 'Argon2id worker failed to load or crashed.';
+      await expect(
+        derivePasswordKekBytes('Real-Transfer-Pass-01!', salt, ARGON2ID_PRESETS.interactive, {
+          workerFactory: transferringErrorWorker,
+        }),
+      ).rejects.toMatchObject({
+        code: 'WORKER_ERROR',
+        message: expectedText,
+      });
+      expect(crashedTerminated).toBe(true);
+    }
+
+    // 4. Worker messageerror and timeout AFTER buffers were transferred/detached
+    let msgErrTerminated = false;
+    const transferringMsgErrorWorker = (): WorkerLike => {
+      const msgErrListeners = new Set<(ev: unknown) => void>();
+      return {
+        addEventListener(type, fn) {
+          if (type === 'messageerror') msgErrListeners.add(fn);
+        },
+        removeEventListener(type, fn) {
+          if (type === 'messageerror') msgErrListeners.delete(fn);
+        },
+        postMessage(message, transfer) {
+          structuredClone(message, { transfer });
+          queueMicrotask(() => {
+            for (const fn of msgErrListeners) {
+              fn({});
+            }
+          });
+        },
+        terminate() {
+          msgErrTerminated = true;
+        },
+      };
+    };
+
+    await expect(
+      derivePasswordKekBytes('Real-Transfer-Pass-01!', salt, ARGON2ID_PRESETS.interactive, {
+        workerFactory: transferringMsgErrorWorker,
+      }),
+    ).rejects.toMatchObject({ code: 'WORKER_ERROR' });
+    expect(msgErrTerminated).toBe(true);
+
+    let timeoutTerminated = false;
+    const transferringHangingWorker = (): WorkerLike => ({
+      addEventListener() {},
+      removeEventListener() {},
+      postMessage(message, transfer) {
+        structuredClone(message, { transfer });
+      },
+      terminate() {
+        timeoutTerminated = true;
+      },
+    });
+
+    await expect(
+      derivePasswordKekBytes('Real-Transfer-Pass-01!', salt, ARGON2ID_PRESETS.interactive, {
+        workerFactory: transferringHangingWorker,
+        timeoutMs: 25,
+      }),
+    ).rejects.toMatchObject({
+      code: 'WORKER_ERROR',
+      message: 'Argon2id key derivation timed out.',
+    });
+    expect(timeoutTerminated).toBe(true);
+
+    // 5. Synchronous postMessage failure still wipes non-detached buffers and propagates WORKER_ERROR
+    const terminateSpy = vi.fn();
+    let capturedRequest: Argon2WorkerRequest | null = null;
+    const failingPostWorker = (): WorkerLike => ({
+      addEventListener() {},
+      removeEventListener() {},
+      postMessage(message) {
+        capturedRequest = message as Argon2WorkerRequest;
+        throw new Error('Clone rejected');
+      },
+      terminate: terminateSpy,
+    });
+
+    await expect(
+      derivePasswordKekBytes('Real-Transfer-Pass-01!', salt, ARGON2ID_PRESETS.interactive, {
+        workerFactory: failingPostWorker,
+      }),
+    ).rejects.toMatchObject({
+      code: 'WORKER_ERROR',
+      message: 'Failed to post derivation task to Argon2id worker.',
+    });
+    expect(terminateSpy).toHaveBeenCalledTimes(1);
+    expect(capturedRequest!.passwordBytes.every((b) => b === 0)).toBe(true);
+    expect(capturedRequest!.saltBytes.every((b) => b === 0)).toBe(true);
+  }, 15_000);
 });

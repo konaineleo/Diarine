@@ -31,11 +31,23 @@ export function randomBytes(length: number): Uint8Array {
 
 /**
  * Zeroizes mutable byte buffers in memory after sensitive operations complete.
+ * Safely skips detached or inaccessible ArrayBuffers (for example, buffers whose
+ * ownership was transferred to a Web Worker via postMessage).
  */
 export function wipeBytes(...buffers: Array<Uint8Array | null | undefined>): void {
   for (const buf of buffers) {
-    if (buf) {
+    if (!buf) continue;
+    const backing = buf.buffer as (ArrayBufferLike & { detached?: boolean }) | undefined;
+    if (backing?.detached === true) {
+      continue;
+    }
+    if (buf.byteLength === 0 && backing && backing.byteLength === 0) {
+      continue;
+    }
+    try {
       buf.fill(0);
+    } catch {
+      // Best-effort zeroization: ignore detached or out-of-bounds buffer errors.
     }
   }
 }

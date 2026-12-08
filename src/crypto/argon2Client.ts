@@ -81,9 +81,15 @@ export async function derivePasswordKekBytes(
         clearTimeout(timer);
         timer = undefined;
       }
-      worker.removeEventListener('message', onMessage);
-      worker.removeEventListener('error', onError);
-      worker.removeEventListener('messageerror', onMessageError);
+      try {
+        worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onError);
+        worker.removeEventListener('messageerror', onMessageError);
+      } catch {
+        // Ignore listener removal errors during error/termination cleanup.
+      }
+      // Best-effort zeroization: if buffers were already transferred to the worker,
+      // their ArrayBuffers are detached in this thread and wipeBytes skips them safely.
       wipeBytes(passwordBytes, saltCopy);
       try {
         worker.terminate();
@@ -147,10 +153,14 @@ export async function derivePasswordKekBytes(
     };
 
     const onError = (errEvent: unknown) => {
-      const msg =
-        errEvent && typeof errEvent === 'object' && 'message' in errEvent
-          ? String((errEvent as { message: unknown }).message)
-          : 'Argon2id worker crashed.';
+      const rawMessage =
+        errEvent &&
+        typeof errEvent === 'object' &&
+        'message' in errEvent &&
+        typeof (errEvent as { message: unknown }).message === 'string'
+          ? (errEvent as { message: string }).message.trim()
+          : '';
+      const msg = rawMessage || 'Argon2id worker failed to load or crashed.';
       fail(new DiaryCryptoError('WORKER_ERROR', msg));
     };
 
