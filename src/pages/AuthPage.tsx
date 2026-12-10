@@ -16,6 +16,12 @@ import { BrandLogo } from '../components/ui/BrandLogo';
 import { SetupBanner } from '../components/ui/SetupBanner';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import {
+  isEmailNotConfirmedError,
+  isPasswordRecoveryCallback,
+  parseAuthCallbackError,
+  stripAuthCallbackParams,
+} from '../lib/authHelpers';
 
 type AuthMode = 'signin' | 'signup' | 'forgot';
 
@@ -32,10 +38,14 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
     loading: authLoading,
     signIn,
     signUp,
+    resendConfirmation,
     sendPasswordReset,
     checkUsernameAvailable,
     configured,
     enterDevPreview,
+    authCallbackError,
+    clearAuthCallbackError,
+    isPasswordRecovery,
   } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -66,24 +76,90 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
     'idle' | 'checking' | 'available' | 'taken' | 'invalid'
   >('idle');
 
-  const [submitting, setSubmitting] = useState(false);
-  const submitLockRef = useRef<boolean>(false);
-  const [errorMsg, setErrorMsg] = useState('');
-  const [infoMsg, setInfoMsg] = useState('');
+  const locationState = location.state as
+    | { from?: string; authCallbackError?: string }
+    | null;
+  const redirectTo = locationState?.from || '/dashboard';
+  const [initialUrlCallbackError] = useState(
+    () =>
+      locationState?.authCallbackError ||
+      parseAuthCallbackError(location.search, location.hash) ||
+      '',
+  );
 
-  const redirectTo =
-    (location.state as { from?: string } | null)?.from || '/dashboard';
+  const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const submitLockRef = useRef<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState(() => initialUrlCallbackError);
+  const [infoMsg, setInfoMsg] = useState('');
+  const [canResendConfirmation, setCanResendConfirmation] = useState(() =>
+    Boolean(initialUrlCallbackError),
+  );
+
+  const displayedError = errorMsg || authCallbackError || '';
+  const showResendPanel =
+    (canResendConfirmation || Boolean(authCallbackError)) && mode !== 'forgot';
 
   useEffect(() => {
-    if (!authLoading && user) {
+    if (authLoading) return;
+    const urlError = parseAuthCallbackError(location.search, location.hash);
+    if (
+      !urlError &&
+      (isPasswordRecovery || isPasswordRecoveryCallback(location.search, location.hash))
+    ) {
+      navigate(
+        {
+          pathname: '/reset-password',
+          search: location.search,
+          hash: location.hash,
+        },
+        { replace: true },
+      );
+      return;
+    }
+    if (user) {
       navigate(redirectTo, { replace: true });
     }
-  }, [authLoading, user, navigate, redirectTo]);
+  }, [
+    authLoading,
+    user,
+    isPasswordRecovery,
+    location.search,
+    location.hash,
+    navigate,
+    redirectTo,
+  ]);
+
+  useEffect(() => {
+    const urlError = parseAuthCallbackError(location.search, location.hash);
+    if (!urlError && !locationState?.authCallbackError) return;
+
+    const cleanedSearch = stripAuthCallbackParams(location.search).toString();
+    navigate(
+      {
+        pathname: location.pathname,
+        search: cleanedSearch ? `?${cleanedSearch}` : '',
+      },
+      {
+        replace: true,
+        state: locationState?.from ? { from: locationState.from } : undefined,
+      },
+    );
+  }, [
+    location.pathname,
+    location.search,
+    location.hash,
+    locationState?.authCallbackError,
+    locationState?.from,
+    navigate,
+  ]);
 
   const switchMode = (next: AuthMode) => {
     setMode(next);
     setErrorMsg('');
     setInfoMsg('');
+    setCanResendConfirmation(false);
+    clearAuthCallbackError();
     setShowPassword(false);
     setShowConfirmPassword(false);
     if (next === 'signin') {
@@ -134,6 +210,8 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
 
     setErrorMsg('');
     setInfoMsg('');
+    setCanResendConfirmation(false);
+    clearAuthCallbackError();
 
     if (!configured) {
       setErrorMsg(
@@ -213,6 +291,7 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
         }
 
         if (res.needsConfirmation) {
+          setCanResendConfirmation(true);
           setInfoMsg(
             'Your little world is created! Please verify your email using the link we just sent, then return here to open your diary.',
           );
@@ -235,6 +314,9 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
       const res = await signIn(trimmedEmail, password);
       if (res.error) {
         setErrorMsg(res.error);
+        if (isEmailNotConfirmedError(res.error)) {
+          setCanResendConfirmation(true);
+        }
         return;
       }
 
@@ -243,6 +325,44 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
     } finally {
       submitLockRef.current = false;
       setSubmitting(false);
+    }
+  };
+
+  const handleResendConfirmation = async () => {
+    if (resending || submitting) return;
+    setErrorMsg('');
+    clearAuthCallbackError();
+    if (!configured) {
+      setInfoMsg('');
+      setErrorMsg(
+        'Supabase environment variables are not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to your .env file.',
+      );
+      return;
+    }
+
+    const trimmedEmail = email.trim();
+    if (!EMAIL_PATTERN.test(trimmedEmail)) {
+      setInfoMsg('');
+      setErrorMsg(
+        'Enter your email address below, then click Resend verification email.',
+      );
+      return;
+    }
+
+    setResending(true);
+    try {
+      const res = await resendConfirmation(trimmedEmail);
+      if (res.error) {
+        setInfoMsg('');
+        setErrorMsg(res.error);
+        return;
+      }
+      setInfoMsg(
+        'Verification email resent! Please check your inbox and spam folder.',
+      );
+      toast('Verification email resent. Check your inbox.', 'info');
+    } finally {
+      setResending(false);
     }
   };
 
@@ -302,13 +422,13 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
             )}
           </div>
 
-          {errorMsg && (
+          {displayedError && (
             <div
               role="alert"
               className="rounded-2xl bg-[#D9AFA8]/30 border border-[#9A544E]/30 px-4 py-3 text-xs text-[#9A544E] flex items-start gap-2.5"
             >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+              <span>{displayedError}</span>
             </div>
           )}
 
@@ -319,6 +439,21 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
             >
               <CheckCircle2 className="w-4 h-4 text-[#5D8570] shrink-0 mt-0.5" />
               <span>{infoMsg}</span>
+            </div>
+          )}
+
+          {showResendPanel && (
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#E8DCD2]/55 border border-[#604B49]/15 px-4 py-2.5 text-xs text-[#604B49]">
+              <span>Didn&apos;t receive the confirmation email?</span>
+              <button
+                type="button"
+                onClick={() => void handleResendConfirmation()}
+                disabled={resending || submitting}
+                className="inline-flex items-center gap-1.5 font-semibold text-[#604B49] hover:underline disabled:opacity-50 whitespace-nowrap"
+              >
+                {resending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{resending ? 'Sending…' : 'Resend email'}</span>
+              </button>
             </div>
           )}
 

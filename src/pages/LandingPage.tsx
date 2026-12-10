@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Mic,
   Square,
@@ -19,6 +19,10 @@ import { SetupBanner } from '../components/ui/SetupBanner';
 import { SUPPORTED_LANGUAGES } from '../constants/languages';
 import { useAuth } from '../contexts/AuthContext';
 import { useVoiceRecorder } from '../hooks/useVoiceRecorder';
+import {
+  isPasswordRecoveryCallback,
+  parseAuthCallbackError,
+} from '../lib/authHelpers';
 import { fetchPublicThoughts } from '../lib/diaryService';
 import { formatDuration, formatRelativeTime } from '../lib/formatters';
 import type { PublicThoughtFeedItem } from '../types/database';
@@ -57,7 +61,33 @@ const SAMPLE_JOURNAL_CARDS = [
 ];
 
 export function LandingPage() {
-  const { user, configured } = useAuth();
+  const { user, configured, isPasswordRecovery } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const callbackError = parseAuthCallbackError(location.search, location.hash);
+    if (callbackError && !user) {
+      navigate('/auth', {
+        replace: true,
+        state: { authCallbackError: callbackError },
+      });
+      return;
+    }
+    if (
+      !callbackError &&
+      (isPasswordRecovery || isPasswordRecoveryCallback(location.search, location.hash))
+    ) {
+      navigate(
+        {
+          pathname: '/reset-password',
+          search: location.search,
+          hash: location.hash,
+        },
+        { replace: true },
+      );
+    }
+  }, [user, isPasswordRecovery, location.search, location.hash, navigate]);
   const [previewLang, setPreviewLang] = useState<string>('en-US');
   const [previewText, setPreviewText] = useState<string>('');
   const [communityPreview, setCommunityPreview] = useState<PublicThoughtFeedItem[]>([]);

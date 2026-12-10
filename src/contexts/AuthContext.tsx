@@ -9,6 +9,15 @@ import {
 import type { Session, User } from '@supabase/supabase-js';
 import type { Profile } from '../types/database';
 import {
+  DUPLICATE_SIGNUP_OBFUSCATED_MESSAGE,
+  getAuthEmailRedirectUrl,
+  getPasswordResetRedirectUrl,
+  isObfuscatedDuplicateSignup,
+  isPasswordRecoveryCallback,
+  mapAuthErrorMessage,
+  parseAuthCallbackError,
+} from '../lib/authHelpers';
+import {
   DEV_PREVIEW_USER_ID,
   getPreviewProfile,
   isDevPreviewActive,
@@ -38,86 +47,44 @@ interface AuthContextValue {
   signUp: (
     input: SignUpInput,
   ) => Promise<{ error: string | null; needsConfirmation: boolean }>;
+  resendConfirmation: (email: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<{ error: string | null }>;
   sendPasswordReset: (email: string) => Promise<{ error: string | null }>;
   updatePassword: (newPassword: string) => Promise<{ error: string | null }>;
   checkUsernameAvailable: (username: string) => Promise<boolean | null>;
   refreshProfile: () => Promise<void>;
+  authCallbackError: string | null;
+  clearAuthCallbackError: () => void;
+  isPasswordRecovery: boolean;
+  clearPasswordRecovery: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
-
-function mapAuthErrorMessage(rawMessage: string, errorCode?: string): string {
-  const lower = rawMessage.toLowerCase();
-  const code = (errorCode || '').toLowerCase();
-
-  if (
-    code === 'invalid_credentials' ||
-    lower.includes('invalid login credentials')
-  ) {
-    return 'Incorrect email address or password. Please check your details and try again.';
-  }
-  if (
-    code === 'email_not_confirmed' ||
-    lower.includes('email not confirmed')
-  ) {
-    return 'Your email is not confirmed yet. Please open the verification link in your inbox before signing in.';
-  }
-  if (
-    code === 'over_email_send_rate_limit' ||
-    lower.includes('email rate limit') ||
-    lower.includes('over_email_send_rate_limit')
-  ) {
-    return 'The email sending limit for this app has been reached temporarily. Please wait a while before requesting another confirmation or reset email.';
-  }
-  if (
-    code === 'over_request_rate_limit' ||
-    lower.includes('for security purposes') ||
-    lower.includes('over_request_rate_limit') ||
-    (lower.includes('after') && lower.includes('second'))
-  ) {
-    const secondsMatch = rawMessage.match(/(\d+)\s*seconds?/i);
-    return secondsMatch
-      ? `Please wait ${secondsMatch[1]} seconds before trying again.`
-      : 'Please wait a moment before trying again.';
-  }
-  if (lower.includes('rate limit') || lower.includes('too many requests')) {
-    return 'Too many authentication requests right now. Please pause for a moment and try again.';
-  }
-  if (
-    code === 'user_already_exists' ||
-    code === 'email_exists' ||
-    lower.includes('user already registered') ||
-    lower.includes('already been registered')
-  ) {
-    return 'An account with this email address already exists. Try signing in instead.';
-  }
-  if (code === 'same_password') {
-    return 'Please choose a new password that is different from your current one.';
-  }
-  if (
-    code === 'weak_password' ||
-    lower.includes('password should be at least') ||
-    lower.includes('weak password')
-  ) {
-    return 'Please choose a stronger password that is at least 6 characters long.';
-  }
-  if (
-    code === 'validation_failed' ||
-    lower.includes('invalid email') ||
-    lower.includes('unable to validate email')
-  ) {
-    return 'Please enter a valid email address.';
-  }
-  return 'Authentication could not be completed right now. Please check your details and try again.';
-}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
+  const [authCallbackError, setAuthCallbackError] = useState<string | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const search = window.location?.search ?? '';
+    const hash = window.location?.hash ?? '';
+    return (
+      !parseAuthCallbackError(search, hash) &&
+      isPasswordRecoveryCallback(search, hash)
+    );
+  });
   const [devPreview, setDevPreview] = useState<boolean>(() => isDevPreviewActive());
+
+  const clearAuthCallbackError = useCallback(() => {
+    setAuthCallbackError(null);
+  }, []);
+
+  const clearPasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(false);
+  }, []);
 
   const enterDevPreview = useCallback(() => {
     if (!import.meta.env.DEV) return;
@@ -165,17 +132,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     let active = true;
 
-    supabase.auth.getSession().then(async ({ data }) => {
-      if (!active) return;
-      setSession(data.session);
-      setUser(data.session?.user ?? null);
-      if (data.session?.user) {
-        await loadProfile(data.session.user.id);
-      }
-      if (active) setLoading(false);
-    });
+    supabase.auth
+      .getSession()
+      .then(async ({ data, error }) => {
+        if (!active) return;
+        if (error && !data.session) {
+          const search = typeof window !== 'undefined' ? window.location.search : '';
+          const hash = typeof window !== 'undefined' ? window.location.hash : '';
+          if (search.includes('code=') || search.includes('error=') || hash.includes('error=')) {
+            setAuthCallbackError(mapAuthErrorMessage(error.message, error.code));
+          }
+        }
+        setSession(data.session);
+        setUser(data.session?.user ?? null);
+        if (data.session?.user) {
+          setAuthCallbackError(null);
+          await loadProfile(data.session.user.id);
+        }
+        if (active) setLoading(false);
+      })
+      .catch(() => {
+        if (active) setLoading(false);
+      });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+        setAuthCallbackError(null);
+      } else if (event === 'SIGNED_OUT' || !nextSession) {
+        setIsPasswordRecovery(false);
+      }
       setSession(nextSession);
       setUser(nextSession?.user ?? null);
       if (nextSession?.user) {
@@ -244,11 +230,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
     }
 
+    const emailRedirectTo = getAuthEmailRedirectUrl();
     const { data, error } = await supabase.auth.signUp({
       email: input.email.trim(),
       password: input.password,
       options: {
-        emailRedirectTo: `${window.location.origin}/dashboard`,
+        emailRedirectTo,
         data: {
           username: cleanUsername,
           display_name: input.displayName.trim(),
@@ -264,9 +251,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
     }
 
+    if (isObfuscatedDuplicateSignup(data.user, data.session)) {
+      return {
+        error: DUPLICATE_SIGNUP_OBFUSCATED_MESSAGE,
+        needsConfirmation: false,
+      };
+    }
+
+    if (!data.user && !data.session) {
+      return {
+        error: 'Your account could not be created right now. No verification email was sent.',
+        needsConfirmation: false,
+      };
+    }
+
     const needsConfirmation = Boolean(data.user && !data.session);
     return { error: null, needsConfirmation };
   }, []);
+
+  const resendConfirmation = useCallback(
+    async (email: string): Promise<{ error: string | null }> => {
+      if (!supabase) {
+        return { error: 'Supabase is not configured yet.' };
+      }
+      const trimmedEmail = email.trim();
+      if (!trimmedEmail) {
+        return { error: 'Please enter your email address first.' };
+      }
+      const emailRedirectTo = getAuthEmailRedirectUrl();
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: trimmedEmail,
+        options: emailRedirectTo ? { emailRedirectTo } : undefined,
+      });
+      return {
+        error: error ? mapAuthErrorMessage(error.message, error.code) : null,
+      };
+    },
+    [],
+  );
 
   const signOut = useCallback(async (): Promise<{ error: string | null }> => {
     if (import.meta.env.DEV && devPreview && !session) {
@@ -284,6 +307,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSession(null);
         setUser(null);
         setProfile(null);
+        setIsPasswordRecovery(false);
       },
       syncSession: (activeSession) => {
         setSession(activeSession);
@@ -297,7 +321,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { error: 'Supabase is not configured yet.' };
     }
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: `${window.location.origin}/reset-password`,
+      redirectTo: getPasswordResetRedirectUrl(),
     });
     return { error: error ? mapAuthErrorMessage(error.message, error.code) : null };
   }, []);
@@ -307,6 +331,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { error: 'Supabase is not configured yet.' };
     }
     const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (!error) {
+      setIsPasswordRecovery(false);
+    }
     return { error: error ? mapAuthErrorMessage(error.message, error.code) : null };
   }, []);
 
@@ -336,11 +363,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         exitDevPreview,
         signIn,
         signUp,
+        resendConfirmation,
         signOut,
         sendPasswordReset,
         updatePassword,
         checkUsernameAvailable,
         refreshProfile,
+        authCallbackError,
+        clearAuthCallbackError,
+        isPasswordRecovery,
+        clearPasswordRecovery,
       }}
     >
       {children}
