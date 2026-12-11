@@ -37,6 +37,7 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
     user,
     loading: authLoading,
     signIn,
+    signInWithGoogle,
     signUp,
     resendConfirmation,
     sendPasswordReset,
@@ -86,8 +87,8 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
       parseAuthCallbackError(location.search, location.hash) ||
       '',
   );
-
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [resending, setResending] = useState(false);
   const submitLockRef = useRef<boolean>(false);
   const [errorMsg, setErrorMsg] = useState(() => initialUrlCallbackError);
@@ -154,6 +155,19 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
     navigate,
   ]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    const resetBusyState = () => {
+      submitLockRef.current = false;
+      setSubmitting(false);
+      setGoogleSubmitting(false);
+    };
+    window.addEventListener('pageshow', resetBusyState);
+    return () => {
+      window.removeEventListener('pageshow', resetBusyState);
+    };
+  }, []);
+
   const switchMode = (next: AuthMode) => {
     setMode(next);
     setErrorMsg('');
@@ -204,7 +218,7 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitLockRef.current || submitting) {
+    if (submitLockRef.current || submitting || googleSubmitting) {
       return;
     }
 
@@ -328,8 +342,40 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    if (submitLockRef.current || submitting || googleSubmitting) {
+      return;
+    }
+
+    setErrorMsg('');
+    setInfoMsg('');
+    clearAuthCallbackError();
+
+    if (!configured) {
+      setErrorMsg(
+        'Supabase environment variables are not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to your .env file.',
+      );
+      return;
+    }
+
+    submitLockRef.current = true;
+    setGoogleSubmitting(true);
+    try {
+      const res = await signInWithGoogle();
+      if (res.error) {
+        setErrorMsg(res.error);
+        submitLockRef.current = false;
+        setGoogleSubmitting(false);
+      }
+    } catch {
+      setErrorMsg('Google sign-in could not be started right now. Please try again.');
+      submitLockRef.current = false;
+      setGoogleSubmitting(false);
+    }
+  };
+
   const handleResendConfirmation = async () => {
-    if (resending || submitting) return;
+    if (resending || submitting || googleSubmitting) return;
     setErrorMsg('');
     clearAuthCallbackError();
     if (!configured) {
@@ -448,7 +494,7 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
               <button
                 type="button"
                 onClick={() => void handleResendConfirmation()}
-                disabled={resending || submitting}
+                disabled={resending || submitting || googleSubmitting}
                 className="inline-flex items-center gap-1.5 font-semibold text-[#604B49] hover:underline disabled:opacity-50 whitespace-nowrap"
               >
                 {resending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -653,7 +699,7 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || googleSubmitting}
               className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#604B49] py-3.5 text-sm font-medium text-[#FAF6F0] shadow-sm hover:bg-[#4D3B39] active:scale-[0.99] transition-all disabled:opacity-60 mt-2"
             >
               {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -666,6 +712,55 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
               </span>
             </button>
           </form>
+
+          {mode !== 'forgot' && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-3">
+                <div className="h-px flex-1 bg-[#604B49]/15" />
+                <span className="text-[11px] uppercase tracking-wider text-[#846E6B] whitespace-nowrap">
+                  or continue with
+                </span>
+                <div className="h-px flex-1 bg-[#604B49]/15" />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void handleGoogleSignIn()}
+                disabled={submitting || googleSubmitting}
+                className="w-full inline-flex items-center justify-center gap-2.5 rounded-full bg-[#FAF6F0] border border-[#604B49]/20 py-3 px-4 text-sm font-medium text-[#463533] shadow-sm hover:bg-[#E8DCD2]/55 active:scale-[0.99] transition-all disabled:opacity-60"
+              >
+                {googleSubmitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[#604B49]" />
+                ) : (
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    className="w-4 h-4 shrink-0"
+                  >
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.74-2.49 1.16-4.22 1.16-3.24 0-5.98-2.19-6.96-5.14H1.04v3.14C3.05 21.14 7.21 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.04 14.01a7.2 7.2 0 0 1 0-4.02V6.85H1.04a11.98 11.98 0 0 0 0 10.3l4-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.86 1.04 6.85l4 3.14C6.02 6.94 8.76 4.75 12 4.75Z"
+                    />
+                  </svg>
+                )}
+                <span>
+                  {googleSubmitting ? 'Connecting to Google…' : 'Continue with Google'}
+                </span>
+              </button>
+            </div>
+          )}
 
           {/* Bottom Mode Switch */}
           <div className="pt-2 border-t border-[#604B49]/10 text-center text-xs text-[#846E6B]">

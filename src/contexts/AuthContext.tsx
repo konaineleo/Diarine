@@ -11,6 +11,7 @@ import type { Profile } from '../types/database';
 import {
   DUPLICATE_SIGNUP_OBFUSCATED_MESSAGE,
   getAuthEmailRedirectUrl,
+  getAuthRedirectUrl,
   getPasswordResetRedirectUrl,
   isObfuscatedDuplicateSignup,
   isPasswordRecoveryCallback,
@@ -44,6 +45,7 @@ interface AuthContextValue {
   enterDevPreview: () => void;
   exitDevPreview: () => void;
   signIn: (email: string, password: string) => Promise<{ error: string | null }>;
+  signInWithGoogle: () => Promise<{ error: string | null }>;
   signUp: (
     input: SignUpInput,
   ) => Promise<{ error: string | null; needsConfirmation: boolean }>;
@@ -85,7 +87,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clearPasswordRecovery = useCallback(() => {
     setIsPasswordRecovery(false);
   }, []);
-
   const enterDevPreview = useCallback(() => {
     if (!import.meta.env.DEV) return;
     setDevPreviewActive(true);
@@ -165,6 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSession(nextSession);
       setUser(nextSession?.user ?? null);
       if (nextSession?.user) {
+        setAuthCallbackError(null);
         void loadProfile(nextSession.user.id);
       } else {
         setProfile(null);
@@ -204,6 +206,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       password,
     });
     return { error: error ? mapAuthErrorMessage(error.message, error.code) : null };
+  }, []);
+
+  const signInWithGoogle = useCallback(async () => {
+    if (!supabase) {
+      return { error: 'Supabase is not configured yet.' };
+    }
+    if (import.meta.env.DEV) {
+      setDevPreviewActive(false);
+      setDevPreview(false);
+    }
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: getAuthRedirectUrl(),
+        queryParams: {
+          prompt: 'select_account',
+        },
+      },
+    });
+    return {
+      error: error ? mapAuthErrorMessage(error.message, error.code) : null,
+    };
   }, []);
 
   const signUp = useCallback(async (input: SignUpInput) => {
@@ -362,6 +386,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         enterDevPreview,
         exitDevPreview,
         signIn,
+        signInWithGoogle,
         signUp,
         resendConfirmation,
         signOut,

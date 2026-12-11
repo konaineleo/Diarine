@@ -6,6 +6,9 @@ export const EMAIL_NOT_CONFIRMED_MESSAGE =
 export const DUPLICATE_SIGNUP_OBFUSCATED_MESSAGE =
   'An account with this email address already exists. Try signing in, or reset your password if you forgot it.';
 
+export const OAUTH_CANCELLED_MESSAGE =
+  'Google sign-in was cancelled before completion. You can try again or sign in with your email below.';
+
 const LOCALHOST_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 function normalizeHttpOrigin(rawUrl: string): string | undefined {
@@ -60,8 +63,12 @@ export function getAppOrigin(): string {
   return (envUrl ? normalizeHttpOrigin(envUrl) : undefined) || PRODUCTION_APP_URL;
 }
 
-export function getAuthEmailRedirectUrl(): string {
+export function getAuthRedirectUrl(): string {
   return `${getAppOrigin()}/dashboard`;
+}
+
+export function getAuthEmailRedirectUrl(): string {
+  return getAuthRedirectUrl();
 }
 
 export function getPasswordResetRedirectUrl(): string {
@@ -116,6 +123,37 @@ export function mapAuthErrorMessage(
   ) {
     return 'That verification link is invalid or has expired. Enter your email to request a new confirmation email.';
   }
+  if (
+    code === 'access_denied' ||
+    lower.includes('user denied') ||
+    lower.includes('access denied') ||
+    lower.includes('cancelled') ||
+    lower.includes('canceled')
+  ) {
+    return OAUTH_CANCELLED_MESSAGE;
+  }
+  if (
+    code === 'provider_disabled' ||
+    lower.includes('provider is not enabled') ||
+    lower.includes('unsupported provider')
+  ) {
+    return 'Google sign-in is not enabled yet in Supabase Authentication settings.';
+  }
+  if (
+    code === 'identity_already_exists' ||
+    code === 'manual_linking_disabled' ||
+    lower.includes('identity is already linked')
+  ) {
+    return 'This Google account is already linked to another user.';
+  }
+  if (
+    lower.includes('bad_oauth_state') ||
+    lower.includes('oauth state') ||
+    lower.includes('invalid flow state') ||
+    lower.includes('code verifier')
+  ) {
+    return 'Your Google sign-in session expired or could not be verified. Please try signing in again.';
+  }
   if (code === 'signup_disabled' || lower.includes('signups not allowed')) {
     return 'New email signups are currently disabled in Supabase Authentication settings.';
   }
@@ -136,6 +174,9 @@ export function mapAuthErrorMessage(
     lower.includes('mail server')
   ) {
     return 'The authentication email could not be sent by the mail server right now. Check Supabase Auth Logs / SMTP settings or try again later.';
+  }
+  if (lower.includes('oauth') || lower.includes('exchange external code')) {
+    return 'Google sign-in could not be completed right now. Please try again.';
   }
   if (
     code === 'unexpected_failure' ||
@@ -216,18 +257,28 @@ export function parseAuthCallbackError(
       );
       if (
         mapped !==
-        'Authentication could not be completed right now. Please check your details and try again.'
+          'Authentication could not be completed right now. Please check your details and try again.' &&
+        mapped !== OAUTH_CANCELLED_MESSAGE
       ) {
         return mapped;
       }
-      if (error.toLowerCase() === 'access_denied') {
+      if (
+        error.toLowerCase() === 'access_denied' &&
+        (errorDescription.toLowerCase().includes('link') ||
+          errorDescription.toLowerCase().includes('expired') ||
+          errorDescription.toLowerCase().includes('token'))
+      ) {
         return 'Your email verification link could not be completed or has expired. Enter your email to request a new confirmation email.';
       }
     }
 
-    if (error.toLowerCase() === 'access_denied') {
-      return 'Your email verification link could not be completed or has expired. Enter your email to request a new confirmation email.';
+    if (
+      error.toLowerCase() === 'access_denied' &&
+      errorCode.toLowerCase() !== 'otp_expired'
+    ) {
+      return OAUTH_CANCELLED_MESSAGE;
     }
+
     return mapAuthErrorMessage(errorDescription || error, errorCode || error);
   }
 
