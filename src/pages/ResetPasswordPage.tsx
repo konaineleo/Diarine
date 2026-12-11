@@ -1,27 +1,75 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { Lock, Loader2, CheckCircle2, Eye, EyeOff } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import {
+  AlertCircle,
+  Lock,
+  Loader2,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+} from 'lucide-react';
 import { BrandLogo } from '../components/ui/BrandLogo';
 import { SetupBanner } from '../components/ui/SetupBanner';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import {
+  parseAuthCallbackError,
+  stripAuthCallbackParams,
+} from '../lib/authHelpers';
 
 export function ResetPasswordPage() {
-  const { updatePassword, user, loading: authLoading } = useAuth();
+  const {
+    updatePassword,
+    user,
+    loading: authLoading,
+    authCallbackError,
+    clearAuthCallbackError,
+    clearPasswordRecovery,
+  } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  const [initialUrlCallbackError] = useState(
+    () => parseAuthCallbackError(location.search, location.hash) || '',
+  );
 
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState(() => initialUrlCallbackError);
   const [done, setDone] = useState(false);
+  const redirectTimerRef = useRef<number | null>(null);
+
+  const displayedError = errorMsg || authCallbackError || '';
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const urlError = parseAuthCallbackError(location.search, location.hash);
+    if (!urlError) return;
+    const cleanedSearch = stripAuthCallbackParams(location.search).toString();
+    navigate(
+      {
+        pathname: location.pathname,
+        search: cleanedSearch ? `?${cleanedSearch}` : '',
+      },
+      { replace: true },
+    );
+  }, [location.pathname, location.search, location.hash, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    clearAuthCallbackError();
 
     if (password.length < 6) {
       setErrorMsg('Password must be at least 6 characters.');
@@ -41,15 +89,22 @@ export function ResetPasswordPage() {
       return;
     }
 
+    clearPasswordRecovery();
     setDone(true);
     toast('Password updated successfully.', 'success');
-    window.setTimeout(() => navigate('/dashboard', { replace: true }), 1400);
+    redirectTimerRef.current = window.setTimeout(
+      () => navigate('/dashboard', { replace: true }),
+      1400,
+    );
   };
 
   return (
     <div className="min-h-screen bg-[#F5EEE5] paper-grain text-[#604B49] flex flex-col">
       <SetupBanner />
-      <div className="max-w-5xl w-full mx-auto px-4 sm:px-6 py-6">
+      <div
+        className="max-w-5xl w-full mx-auto px-4 sm:px-6 py-6"
+        onClick={clearPasswordRecovery}
+      >
         <BrandLogo to="/" size="md" showTagline />
       </div>
 
@@ -64,19 +119,27 @@ export function ResetPasswordPage() {
             </p>
           </div>
 
-          {!authLoading && !user && (
+          {authLoading && !user && (
+            <div className="rounded-2xl bg-[#E8DCD2]/70 px-4 py-3 text-xs text-[#604B49] flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span>Verifying your password reset link…</span>
+            </div>
+          )}
+
+          {!authLoading && !user && !displayedError && (
             <div className="rounded-2xl bg-[#E8DCD2]/70 px-4 py-3 text-xs text-[#604B49]">
               Open this page from the password reset link sent to your email so
               your recovery session is active.
             </div>
           )}
 
-          {errorMsg && (
+          {displayedError && (
             <div
               role="alert"
-              className="rounded-2xl bg-[#D9AFA8]/30 border border-[#9A544E]/25 px-4 py-3 text-xs text-[#9A544E]"
+              className="rounded-2xl bg-[#D9AFA8]/30 border border-[#9A544E]/25 px-4 py-3 text-xs text-[#9A544E] flex items-start gap-2"
             >
-              {errorMsg}
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{displayedError}</span>
             </div>
           )}
 
@@ -166,8 +229,21 @@ export function ResetPasswordPage() {
             </form>
           )}
 
-          <div className="text-center">
-            <Link to="/auth" className="text-xs text-[#846E6B] hover:underline">
+          <div className="flex items-center justify-center gap-4 text-center">
+            {!user && (
+              <Link
+                to="/auth?mode=forgot"
+                onClick={clearPasswordRecovery}
+                className="text-xs font-semibold text-[#604B49] hover:underline"
+              >
+                Request a new reset link
+              </Link>
+            )}
+            <Link
+              to="/auth"
+              onClick={clearPasswordRecovery}
+              className="text-xs text-[#846E6B] hover:underline"
+            >
               Back to Sign In
             </Link>
           </div>

@@ -9,9 +9,14 @@ import {
 import type { Session, User } from '@supabase/supabase-js';
 import type { Profile } from '../types/database';
 import {
+  DUPLICATE_SIGNUP_OBFUSCATED_MESSAGE,
+  getAuthEmailRedirectUrl,
   getAuthRedirectUrl,
   getPasswordResetRedirectUrl,
+  isObfuscatedDuplicateSignup,
+  isPasswordRecoveryCallback,
   mapAuthErrorMessage,
+  parseAuthCallbackError,
 } from '../lib/authHelpers';
 import {
   DEV_PREVIEW_USER_ID,
@@ -44,6 +49,7 @@ interface AuthContextValue {
   signUp: (
     input: SignUpInput,
   ) => Promise<{ error: string | null; needsConfirmation: boolean }>;
+  resendConfirmation: (email: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<{ error: string | null }>;
   sendPasswordReset: (email: string) => Promise<{ error: string | null }>;
   updatePassword: (newPassword: string) => Promise<{ error: string | null }>;
@@ -51,6 +57,8 @@ interface AuthContextValue {
   refreshProfile: () => Promise<void>;
   authCallbackError: string | null;
   clearAuthCallbackError: () => void;
+  isPasswordRecovery: boolean;
+  clearPasswordRecovery: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -61,12 +69,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
   const [authCallbackError, setAuthCallbackError] = useState<string | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const search = window.location?.search ?? '';
+    const hash = window.location?.hash ?? '';
+    return (
+      !parseAuthCallbackError(search, hash) &&
+      isPasswordRecoveryCallback(search, hash)
+    );
+  });
   const [devPreview, setDevPreview] = useState<boolean>(() => isDevPreviewActive());
 
   const clearAuthCallbackError = useCallback(() => {
     setAuthCallbackError(null);
   }, []);
 
+  const clearPasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(false);
+  }, []);
   const enterDevPreview = useCallback(() => {
     if (!import.meta.env.DEV) return;
     setDevPreviewActive(true);
@@ -136,7 +156,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (active) setLoading(false);
       });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+        setAuthCallbackError(null);
+      } else if (event === 'SIGNED_OUT' || !nextSession) {
+        setIsPasswordRecovery(false);
+      }
       setSession(nextSession);
       setUser(nextSession?.user ?? null);
       if (nextSession?.user) {
@@ -228,11 +254,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
     }
 
+    const emailRedirectTo = getAuthEmailRedirectUrl();
     const { data, error } = await supabase.auth.signUp({
       email: input.email.trim(),
       password: input.password,
       options: {
-        emailRedirectTo: getAuthRedirectUrl(),
+        emailRedirectTo,
         data: {
           username: cleanUsername,
           display_name: input.displayName.trim(),
@@ -248,9 +275,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
     }
 
+    if (isObfuscatedDuplicateSignup(data.user, data.session)) {
+      return {
+        error: DUPLICATE_SIGNUP_OBFUSCATED_MESSAGE,
+        needsConfirmation: false,
+      };
+    }
+
+    if (!data.user && !data.session) {
+      return {
+        error: 'Your account could not be created right now. No verification email was sent.',
+        needsConfirmation: false,
+      };
+    }
+
     const needsConfirmation = Boolean(data.user && !data.session);
     return { error: null, needsConfirmation };
   }, []);
+
+  const resendConfirmation = useCallback(
+    async (email: string): Promise<{ error: string | null }> => {
+      if (!supabase) {
+        return { error: 'Supabase is not configured yet.' };
+      }
+      const trimmedEmail = email.trim();
+      if (!trimmedEmail) {
+        return { error: 'Please enter your email address first.' };
+      }
+      const emailRedirectTo = getAuthEmailRedirectUrl();
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: trimmedEmail,
+        options: emailRedirectTo ? { emailRedirectTo } : undefined,
+      });
+      return {
+        error: error ? mapAuthErrorMessage(error.message, error.code) : null,
+      };
+    },
+    [],
+  );
 
   const signOut = useCallback(async (): Promise<{ error: string | null }> => {
     if (import.meta.env.DEV && devPreview && !session) {
@@ -268,6 +331,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSession(null);
         setUser(null);
         setProfile(null);
+        setIsPasswordRecovery(false);
       },
       syncSession: (activeSession) => {
         setSession(activeSession);
@@ -291,6 +355,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { error: 'Supabase is not configured yet.' };
     }
     const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (!error) {
+      setIsPasswordRecovery(false);
+    }
     return { error: error ? mapAuthErrorMessage(error.message, error.code) : null };
   }, []);
 
@@ -321,6 +388,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signIn,
         signInWithGoogle,
         signUp,
+        resendConfirmation,
         signOut,
         sendPasswordReset,
         updatePassword,
@@ -328,6 +396,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         refreshProfile,
         authCallbackError,
         clearAuthCallbackError,
+        isPasswordRecovery,
+        clearPasswordRecovery,
       }}
     >
       {children}

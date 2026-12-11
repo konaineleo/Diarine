@@ -1,5 +1,11 @@
 export const PRODUCTION_APP_URL = 'https://diarine.vercel.app';
 
+export const EMAIL_NOT_CONFIRMED_MESSAGE =
+  'Your email is not confirmed yet. Check your inbox or request a new confirmation email below.';
+
+export const DUPLICATE_SIGNUP_OBFUSCATED_MESSAGE =
+  'An account with this email address already exists. Try signing in, or reset your password if you forgot it.';
+
 export const OAUTH_CANCELLED_MESSAGE =
   'Google sign-in was cancelled before completion. You can try again or sign in with your email below.';
 
@@ -41,7 +47,7 @@ export function getAppOrigin(): string {
         return configuredOrigin;
       }
 
-      // Canonicalize Vercel production and preview deployments to the production URL
+      // Canonicalize Vercel production and ephemeral preview deployments
       if (hostname.endsWith('.vercel.app')) {
         return PRODUCTION_APP_URL;
       }
@@ -59,6 +65,10 @@ export function getAppOrigin(): string {
 
 export function getAuthRedirectUrl(): string {
   return `${getAppOrigin()}/dashboard`;
+}
+
+export function getAuthEmailRedirectUrl(): string {
+  return getAuthRedirectUrl();
 }
 
 export function getPasswordResetRedirectUrl(): string {
@@ -82,7 +92,7 @@ export function mapAuthErrorMessage(
     code === 'email_not_confirmed' ||
     lower.includes('email not confirmed')
   ) {
-    return 'Your email is not confirmed yet. Please open the verification link in your inbox before signing in.';
+    return EMAIL_NOT_CONFIRMED_MESSAGE;
   }
   if (
     code === 'over_email_send_rate_limit' ||
@@ -104,6 +114,14 @@ export function mapAuthErrorMessage(
   }
   if (lower.includes('rate limit') || lower.includes('too many requests')) {
     return 'Too many authentication requests right now. Please pause for a moment and try again.';
+  }
+  if (
+    code === 'otp_expired' ||
+    code === 'otp_disabled' ||
+    lower.includes('token has expired') ||
+    lower.includes('email link is invalid or has expired')
+  ) {
+    return 'That verification link is invalid or has expired. Enter your email to request a new confirmation email.';
   }
   if (
     code === 'access_denied' ||
@@ -136,6 +154,36 @@ export function mapAuthErrorMessage(
   ) {
     return 'Your Google sign-in session expired or could not be verified. Please try signing in again.';
   }
+  if (code === 'signup_disabled' || lower.includes('signups not allowed')) {
+    return 'New email signups are currently disabled in Supabase Authentication settings.';
+  }
+  if (
+    code === 'email_provider_disabled' ||
+    lower.includes('email logins are disabled')
+  ) {
+    return 'Email authentication is currently disabled in Supabase Authentication settings.';
+  }
+  if (
+    lower.includes('error sending confirmation email') ||
+    lower.includes('error sending recovery email') ||
+    lower.includes('error sending magic link') ||
+    lower.includes('error sending email') ||
+    lower.includes('failed to send') ||
+    lower.includes('could not send email') ||
+    lower.includes('smtp') ||
+    lower.includes('mail server')
+  ) {
+    return 'The authentication email could not be sent by the mail server right now. Check Supabase Auth Logs / SMTP settings or try again later.';
+  }
+  if (lower.includes('oauth') || lower.includes('exchange external code')) {
+    return 'Google sign-in could not be completed right now. Please try again.';
+  }
+  if (
+    code === 'unexpected_failure' ||
+    lower.includes('database error saving new user')
+  ) {
+    return 'Your account could not be created right now due to an authentication server error. Please try again shortly.';
+  }
   if (
     code === 'user_already_exists' ||
     code === 'email_exists' ||
@@ -161,10 +209,27 @@ export function mapAuthErrorMessage(
   ) {
     return 'Please enter a valid email address.';
   }
-  if (lower.includes('oauth') || lower.includes('exchange external code')) {
-    return 'Google sign-in could not be completed right now. Please try again.';
-  }
   return 'Authentication could not be completed right now. Please check your details and try again.';
+}
+
+export function isEmailNotConfirmedError(message?: string | null): boolean {
+  if (!message) return false;
+  return (
+    message === EMAIL_NOT_CONFIRMED_MESSAGE ||
+    message.toLowerCase().includes('not confirmed')
+  );
+}
+
+export function isObfuscatedDuplicateSignup(
+  user: { identities?: unknown[] | null } | null | undefined,
+  session: unknown,
+): boolean {
+  return Boolean(
+    user &&
+      !session &&
+      Array.isArray(user.identities) &&
+      user.identities.length === 0,
+  );
 }
 
 export function parseAuthCallbackError(
@@ -185,6 +250,28 @@ export function parseAuthCallbackError(
       continue;
     }
 
+    if (errorCode || errorDescription) {
+      const mapped = mapAuthErrorMessage(
+        errorDescription || error,
+        errorCode || error,
+      );
+      if (
+        mapped !==
+          'Authentication could not be completed right now. Please check your details and try again.' &&
+        mapped !== OAUTH_CANCELLED_MESSAGE
+      ) {
+        return mapped;
+      }
+      if (
+        error.toLowerCase() === 'access_denied' &&
+        (errorDescription.toLowerCase().includes('link') ||
+          errorDescription.toLowerCase().includes('expired') ||
+          errorDescription.toLowerCase().includes('token'))
+      ) {
+        return 'Your email verification link could not be completed or has expired. Enter your email to request a new confirmation email.';
+      }
+    }
+
     if (
       error.toLowerCase() === 'access_denied' &&
       errorCode.toLowerCase() !== 'otp_expired'
@@ -196,6 +283,20 @@ export function parseAuthCallbackError(
   }
 
   return null;
+}
+
+export function isPasswordRecoveryCallback(
+  search: string,
+  hash: string,
+): boolean {
+  const sources = [
+    new URLSearchParams(search.startsWith('?') ? search.slice(1) : search),
+    new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash),
+  ];
+
+  return sources.some(
+    (params) => params.get('type')?.trim().toLowerCase() === 'recovery',
+  );
 }
 
 export function stripAuthCallbackParams(search: string): URLSearchParams {

@@ -17,6 +17,8 @@ import { SetupBanner } from '../components/ui/SetupBanner';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import {
+  isEmailNotConfirmedError,
+  isPasswordRecoveryCallback,
   parseAuthCallbackError,
   stripAuthCallbackParams,
 } from '../lib/authHelpers';
@@ -37,12 +39,14 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
     signIn,
     signInWithGoogle,
     signUp,
+    resendConfirmation,
     sendPasswordReset,
     checkUsernameAvailable,
     configured,
     enterDevPreview,
     authCallbackError,
     clearAuthCallbackError,
+    isPasswordRecovery,
   } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -83,20 +87,49 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
       parseAuthCallbackError(location.search, location.hash) ||
       '',
   );
-
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
   const submitLockRef = useRef<boolean>(false);
   const [errorMsg, setErrorMsg] = useState(() => initialUrlCallbackError);
   const [infoMsg, setInfoMsg] = useState('');
+  const [canResendConfirmation, setCanResendConfirmation] = useState(() =>
+    Boolean(initialUrlCallbackError),
+  );
 
   const displayedError = errorMsg || authCallbackError || '';
+  const showResendPanel =
+    (canResendConfirmation || Boolean(authCallbackError)) && mode !== 'forgot';
 
   useEffect(() => {
-    if (!authLoading && user) {
+    if (authLoading) return;
+    const urlError = parseAuthCallbackError(location.search, location.hash);
+    if (
+      !urlError &&
+      (isPasswordRecovery || isPasswordRecoveryCallback(location.search, location.hash))
+    ) {
+      navigate(
+        {
+          pathname: '/reset-password',
+          search: location.search,
+          hash: location.hash,
+        },
+        { replace: true },
+      );
+      return;
+    }
+    if (user) {
       navigate(redirectTo, { replace: true });
     }
-  }, [authLoading, user, navigate, redirectTo]);
+  }, [
+    authLoading,
+    user,
+    isPasswordRecovery,
+    location.search,
+    location.hash,
+    navigate,
+    redirectTo,
+  ]);
 
   useEffect(() => {
     const urlError = parseAuthCallbackError(location.search, location.hash);
@@ -139,6 +172,7 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
     setMode(next);
     setErrorMsg('');
     setInfoMsg('');
+    setCanResendConfirmation(false);
     clearAuthCallbackError();
     setShowPassword(false);
     setShowConfirmPassword(false);
@@ -190,6 +224,7 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
 
     setErrorMsg('');
     setInfoMsg('');
+    setCanResendConfirmation(false);
     clearAuthCallbackError();
 
     if (!configured) {
@@ -270,6 +305,7 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
         }
 
         if (res.needsConfirmation) {
+          setCanResendConfirmation(true);
           setInfoMsg(
             'Your little world is created! Please verify your email using the link we just sent, then return here to open your diary.',
           );
@@ -292,6 +328,9 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
       const res = await signIn(trimmedEmail, password);
       if (res.error) {
         setErrorMsg(res.error);
+        if (isEmailNotConfirmedError(res.error)) {
+          setCanResendConfirmation(true);
+        }
         return;
       }
 
@@ -332,6 +371,44 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
       setErrorMsg('Google sign-in could not be started right now. Please try again.');
       submitLockRef.current = false;
       setGoogleSubmitting(false);
+    }
+  };
+
+  const handleResendConfirmation = async () => {
+    if (resending || submitting || googleSubmitting) return;
+    setErrorMsg('');
+    clearAuthCallbackError();
+    if (!configured) {
+      setInfoMsg('');
+      setErrorMsg(
+        'Supabase environment variables are not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to your .env file.',
+      );
+      return;
+    }
+
+    const trimmedEmail = email.trim();
+    if (!EMAIL_PATTERN.test(trimmedEmail)) {
+      setInfoMsg('');
+      setErrorMsg(
+        'Enter your email address below, then click Resend verification email.',
+      );
+      return;
+    }
+
+    setResending(true);
+    try {
+      const res = await resendConfirmation(trimmedEmail);
+      if (res.error) {
+        setInfoMsg('');
+        setErrorMsg(res.error);
+        return;
+      }
+      setInfoMsg(
+        'Verification email resent! Please check your inbox and spam folder.',
+      );
+      toast('Verification email resent. Check your inbox.', 'info');
+    } finally {
+      setResending(false);
     }
   };
 
@@ -408,6 +485,21 @@ export function AuthPage({ defaultMode }: AuthPageProps) {
             >
               <CheckCircle2 className="w-4 h-4 text-[#5D8570] shrink-0 mt-0.5" />
               <span>{infoMsg}</span>
+            </div>
+          )}
+
+          {showResendPanel && (
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#E8DCD2]/55 border border-[#604B49]/15 px-4 py-2.5 text-xs text-[#604B49]">
+              <span>Didn&apos;t receive the confirmation email?</span>
+              <button
+                type="button"
+                onClick={() => void handleResendConfirmation()}
+                disabled={resending || submitting || googleSubmitting}
+                className="inline-flex items-center gap-1.5 font-semibold text-[#604B49] hover:underline disabled:opacity-50 whitespace-nowrap"
+              >
+                {resending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{resending ? 'Sending…' : 'Resend email'}</span>
+              </button>
             </div>
           )}
 
